@@ -4,6 +4,10 @@ import http.server
 import socketserver
 import urllib.request
 import urllib.error
+import urllib.parse
+import hmac
+import hashlib
+import http.cookies
 import json
 import os
 import mimetypes
@@ -14,9 +18,8 @@ PORT = int(os.environ.get('PORT', 5145))
 SITE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), 'site'))
 
 # SSL context for duckdns if needed
+# Use the platform trust store and verify both the certificate chain and hostname.
 ssl_ctx = ssl.create_default_context()
-ssl_ctx.check_hostname = False
-ssl_ctx.verify_mode = ssl.CERT_NONE
 
 import threading
 import subprocess
@@ -24,8 +27,29 @@ import tempfile
 import shutil
 import time
 
+AUTH_COOKIE_NAME = 'gptrtv_session'
+AUTH_SIGNING_KEY = os.urandom(32)
+AUTH_SESSION_MAX_AGE = 43200
+
 HLS_SESSIONS = {}
 HLS_LOCK = threading.Lock()
+
+def read_hls_file(filepath, attempts=8, delay=0.1):
+    """Retry briefly when FFmpeg is replacing or publishing an HLS file."""
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            with open(filepath, 'rb') as stream:
+                content = stream.read()
+            if content:
+                return content
+            last_error = OSError("Generated HLS file is empty")
+        except OSError as exc:
+            last_error = exc
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    raise last_error or OSError("Unable to read generated HLS file")
+
 
 def cleanup_hls_sessions():
     while True:
@@ -57,17 +81,8 @@ threading.Thread(target=cleanup_hls_sessions, daemon=True).start()
 
 # In-memory cache for credentials and channels
 CACHE = {
-    'codes': {
-        'RAGHU4571': {
-            "success": True,
-            "name": "gandreti raghu",
-            "playlistType": "xtream",
-            "channelSettings": None,
-            "xtreamServer": "http://livebox.pro",
-            "xtreamUsername": "5403259",
-            "xtreamPassword": "precious6mark"
-        }
-    },
+    # Only populate this cache after the remote validation service confirms a code.
+    'codes': {},
     'live_categories': None,
     'live_streams': None,
     'vod_categories': None,
@@ -83,6 +98,22 @@ def fetch_json(url, timeout=12):
     req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode('utf-8', errors='ignore'))
+
+def get_configured_xtream_creds():
+    """Read upstream Xtream credentials from the deployment environment."""
+    server = os.environ.get('GPTR_XTREAM_SERVER', '').strip().rstrip('/')
+    username = os.environ.get('GPTR_XTREAM_USERNAME', '').strip()
+    password = os.environ.get('GPTR_XTREAM_PASSWORD', '').strip()
+    if not all((server, username, password)):
+        raise RuntimeError("Xtream upstream configuration is incomplete; set GPTR_XTREAM_SERVER, GPTR_XTREAM_USERNAME and GPTR_XTREAM_PASSWORD.")
+    return server, username, password
+
+
+def xtream_api_url(server, username, password, **params):
+    query = {'username': username, 'password': password}
+    query.update(params)
+    return f"{server}/player_api.php?{urllib.parse.urlencode(query)}"
+
 
 def precache_catalog():
     # 1. Load local categories immediately from disk
@@ -127,7 +158,8 @@ def precache_catalog():
     # 3. Only fetch from network if disk cache was missing
     if not CACHE['live_categories']:
         try:
-            url_cat = 'http://livebox.pro/player_api.php?username=5403259&password=precious6mark&action=get_live_categories'
+            server, user, pwd = get_configured_xtream_creds()
+            url_cat = xtream_api_url(server, user, pwd, action='get_live_categories')
             CACHE['live_categories'] = fetch_json(url_cat, timeout=12)
             print(f"[PRE-CACHE] Network cached {len(CACHE['live_categories'])} live categories.")
         except Exception as e:
@@ -135,7 +167,8 @@ def precache_catalog():
 
     if not CACHE['live_streams']:
         try:
-            url_streams = 'http://livebox.pro/player_api.php?username=5403259&password=precious6mark&action=get_live_streams'
+            server, user, pwd = get_configured_xtream_creds()
+            url_streams = xtream_api_url(server, user, pwd, action='get_live_streams')
             CACHE['live_streams'] = fetch_json(url_streams, timeout=30)
             print(f"[PRE-CACHE] Network cached {len(CACHE['live_streams'])} channels successfully!")
         except Exception as e:
@@ -163,12 +196,55 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
+    def _auth_token(self, code):
+        signature = hmac.new(AUTH_SIGNING_KEY, code.encode('utf-8'), hashlib.sha256).hexdigest()
+        return f"{code}.{signature}"
+
+    def _set_auth_cookie(self, code):
+        self.send_header(
+            'Set-Cookie',
+            f"{AUTH_COOKIE_NAME}={self._auth_token(code)}; Path=/; Max-Age={AUTH_SESSION_MAX_AGE}; HttpOnly; Secure; SameSite=Lax"
+        )
+
+    def _authenticated_code(self):
+        cookies = http.cookies.SimpleCookie()
+        try:
+            cookies.load(self.headers.get('Cookie', ''))
+            morsel = cookies.get(AUTH_COOKIE_NAME)
+            if morsel is None:
+                return None
+            code, separator, supplied_signature = morsel.value.partition('.')
+            if not separator or code not in CACHE['codes']:
+                return None
+            expected_signature = hmac.new(
+                AUTH_SIGNING_KEY, code.encode('utf-8'), hashlib.sha256
+            ).hexdigest()
+            if hmac.compare_digest(supplied_signature, expected_signature):
+                return code
+        except (ValueError, TypeError):
+            pass
+        return None
+
+    def _is_authenticated(self):
+        return self._authenticated_code() is not None
+
+    def _require_authentication(self):
+        if self._is_authenticated():
+            return True
+        self.send_response(401)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(json.dumps({'error': 'Authentication required. Please validate your access code again.'}).encode('utf-8'))
+        return False
+
     def do_OPTIONS(self):
         self.send_response(200)
         self.end_headers()
 
     def do_POST(self):
-        if self.path.startswith('/api/iptv/validate-code') or self.path == '/api/validate-code':
+        route = urllib.parse.urlsplit(self.path).path
+        if route in ('/api/iptv/validate-code', '/api/validate-code'):
             self.handle_validate_code()
         else:
             self.send_error(404, "Not Found")
@@ -176,23 +252,39 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
     def handle_validate_code(self):
         try:
             content_len = int(self.headers.get('Content-Length', 0))
+            if content_len <= 0 or content_len > 8192:
+                self.send_response(413 if content_len > 8192 else 400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.wfile.write(json.dumps({'error': 'Request body must be between 1 and 8192 bytes.'}).encode('utf-8'))
+                self.close_connection = True
+                return
+
             body = self.rfile.read(content_len)
+            if len(body) != content_len:
+                raise ValueError("Incomplete request body")
             data = json.loads(body.decode('utf-8'))
-            code = data.get('code', '').strip().upper()
-        except Exception as e:
+            if not isinstance(data, dict) or not isinstance(data.get('code'), str):
+                raise ValueError("Access code must be a string")
+            code = data['code'].strip().upper()
+            if not code or len(code) > 256:
+                raise ValueError("Access code length is invalid")
+        except Exception:
             self.send_response(400)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
             self.wfile.write(json.dumps({'error': 'Invalid request format'}).encode('utf-8'))
             return
 
-        print(f"[AUTH] Validating code: {code}")
+        print("[AUTH] Validating access code")
 
         # Check local cache first
         if code in CACHE['codes']:
             res = CACHE['codes'][code]
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
+            self._set_auth_cookie(code)
             self.end_headers()
             self.wfile.write(json.dumps(res).encode('utf-8'))
             return
@@ -217,27 +309,44 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
                     CACHE['codes'][code] = parsed
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
+                if parsed.get('success'):
+                    self._set_auth_cookie(code)
                 self.end_headers()
                 self.wfile.write(resp_data)
-                print(f"[AUTH SUCCESS] Code {code} validated for {parsed.get('name')}")
+                print("[AUTH SUCCESS] Access code validated")
                 return
         except urllib.error.HTTPError as e:
             err_body = e.read()
-            print(f"[AUTH FAILED] Code {code} -> HTTP {e.code}: {err_body.decode('utf-8', errors='ignore')}")
+            print(f"[AUTH FAILED] Validation service returned HTTP {e.code}")
             self.send_response(e.code)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
             self.wfile.write(err_body)
             return
-        except Exception as e:
-            print(f"[AUTH ERROR] Code {code} connection error: {e}")
-            # If duckdns connection failed, return 404 error
-            self.send_response(404)
+        except (TimeoutError, socket.timeout):
+            print("[AUTH ERROR] Validation service timed out")
+            self.send_response(504)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
-            self.wfile.write(json.dumps({'error': 'Invalid code. Please check and try again.'}).encode('utf-8'))
+            self.wfile.write(json.dumps({'error': 'Validation service timed out. Please try again.'}).encode('utf-8'))
+        except (urllib.error.URLError, OSError) as e:
+            print(f"[AUTH ERROR] Validation service unavailable: {type(e).__name__}")
+            self.send_response(502)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'error': 'Validation service is temporarily unavailable. Please try again.'}).encode('utf-8'))
+        except Exception as e:
+            print(f"[AUTH ERROR] Unexpected validation failure: {type(e).__name__}")
+            self.send_response(500)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'error': 'An unexpected validation error occurred.'}).encode('utf-8'))
 
     def do_GET(self):
+        # Protect catalog APIs and media proxy routes with the validated session cookie.
+        if self.path.startswith('/api/') or self.path.startswith('/stream/'):
+            if not self._require_authentication():
+                return
         # Route API requests
         if self.path.startswith('/api/'):
             self.handle_api()
@@ -247,40 +356,47 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             super().do_GET()
 
     def handle_api(self):
-        # Extract query parameters
-        path_parts = self.path.split('?')
-        base_path = path_parts[0]
-        query = path_parts[1] if len(path_parts) > 1 else ''
-        params = dict(p.split('=', 1) for p in query.split('&') if '=' in p)
+        # Parse paths and query strings with standard URL decoding.
+        parsed_url = urllib.parse.urlsplit(self.path)
+        base_path = parsed_url.path
+        params = urllib.parse.parse_qs(parsed_url.query, keep_blank_values=True)
+        get_param = lambda name, default=None: params.get(name, [default])[0]
 
         # 1. Live categories
         if base_path == '/api/catalog/live-categories':
             self.handle_live_categories()
         # 2. Live streams (all or by category)
         elif base_path == '/api/catalog/live-streams':
-            cat_id = params.get('category_id')
+            cat_id = get_param('category_id')
             self.handle_live_streams(cat_id)
         # 3. VOD categories
         elif base_path == '/api/catalog/vod-categories':
             self.handle_vod_categories()
         # 4. VOD streams
         elif base_path == '/api/catalog/vod-streams':
-            cat_id = params.get('category_id')
-            self.handle_vod_streams(cat_id)
+            cat_id = get_param('category_id')
+            limit = get_param('limit')
+            offset = get_param('offset', '0')
+            self.handle_vod_streams(cat_id, limit, offset)
         # 5. Series categories
         elif base_path == '/api/catalog/series-categories':
             self.handle_series_categories()
         # 6. Series streams
         elif base_path == '/api/catalog/series':
-            cat_id = params.get('category_id')
-            self.handle_series(cat_id)
+            cat_id = get_param('category_id')
+            limit = get_param('limit')
+            offset = get_param('offset', '0')
+            self.handle_series(cat_id, limit, offset)
         # 6b. Series info / episodes
         elif base_path == '/api/catalog/series-info':
-            series_id = params.get('series_id')
+            series_id = get_param('series_id')
             self.handle_series_info(series_id)
         # 7. Sports channels
         elif base_path == '/api/iptv/sports/channels':
-            code = params.get('code', 'RAGHU4571')
+            code = self._authenticated_code()
+            if not code:
+                self._require_authentication()
+                return
             self.handle_sports_channels(code)
         # 8. User / account info
         elif base_path == '/api/account/info':
@@ -289,20 +405,39 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(404, "API route not found")
 
     def get_xtream_creds(self):
-        # Default or active credentials
-        return 'http://livebox.pro', '5403259', 'precious6mark'
+        return get_configured_xtream_creds()
+
+    def send_upstream_error(self, operation, error):
+        # Upstream exception text can contain credential-bearing request URLs.
+        print(f"[UPSTREAM ERROR] {operation}: {type(error).__name__}")
+        self.send_error(502, f"Upstream service is temporarily unavailable while {operation}.")
 
     def handle_account_info(self):
         server, user, pwd = self.get_xtream_creds()
-        url = f'{server}/player_api.php?username={user}&password={pwd}'
+        url = xtream_api_url(server, user, pwd)
         try:
             data = fetch_json(url, timeout=6)
+
+            # Xtream account responses may echo the upstream login credentials.
+            # Remove credential fields recursively before returning account data.
+            def redact_credentials(value):
+                if isinstance(value, dict):
+                    return {
+                        key: redact_credentials(item)
+                        for key, item in value.items()
+                        if str(key).lower() not in ('username', 'user_name', 'password', 'passwd')
+                    }
+                if isinstance(value, list):
+                    return [redact_credentials(item) for item in value]
+                return value
+
+            safe_data = redact_credentials(data)
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
-            self.wfile.write(json.dumps(data).encode('utf-8'))
+            self.wfile.write(json.dumps(safe_data).encode('utf-8'))
         except Exception as e:
-            self.send_error(500, str(e))
+            self.send_upstream_error("fetching account information", e)
 
     def handle_live_categories(self):
         if CACHE['live_categories'] is None:
@@ -318,7 +453,7 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             data = CACHE['live_categories']
         else:
             server, user, pwd = self.get_xtream_creds()
-            url = f'{server}/player_api.php?username={user}&password={pwd}&action=get_live_categories'
+            url = xtream_api_url(server, user, pwd, action='get_live_categories')
             try:
                 data = fetch_json(url, timeout=10)
                 CACHE['live_categories'] = data
@@ -329,7 +464,7 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
                         data = json.load(f)
                     CACHE['live_categories'] = data
                 else:
-                    self.send_error(500, f"Error fetching live categories: {e}")
+                    self.send_upstream_error("fetching live categories", e)
                     return
 
         self.send_response(200)
@@ -351,9 +486,9 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             data = CACHE['live_streams']
         else:
             server, user, pwd = self.get_xtream_creds()
-            url = f'{server}/player_api.php?username={user}&password={pwd}&action=get_live_streams'
+            url = xtream_api_url(server, user, pwd, action='get_live_streams')
             try:
-                print("[CATALOG] Fetching full 14,740 live streams from Livebox...")
+                print("[CATALOG] Fetching live streams from configured Xtream provider...")
                 data = fetch_json(url, timeout=25)
                 CACHE['live_streams'] = data
                 print(f"[CATALOG] Cached {len(data)} live channels successfully!")
@@ -364,7 +499,7 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
                         data = json.load(f)
                     CACHE['live_streams'] = data
                 else:
-                    self.send_error(500, f"Error fetching live streams: {e}")
+                    self.send_upstream_error("fetching live streams", e)
                     return
 
         if cat_id:
@@ -390,12 +525,12 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             data = CACHE['vod_categories']
         else:
             server, user, pwd = self.get_xtream_creds()
-            url = f'{server}/player_api.php?username={user}&password={pwd}&action=get_vod_categories'
+            url = xtream_api_url(server, user, pwd, action='get_vod_categories')
             try:
                 data = fetch_json(url, timeout=10)
                 CACHE['vod_categories'] = data
             except Exception as e:
-                self.send_error(500, f"Error fetching VOD categories: {e}")
+                self.send_upstream_error("fetching VOD categories", e)
                 return
 
         self.send_response(200)
@@ -403,23 +538,42 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(data).encode('utf-8'))
 
-    def handle_vod_streams(self, cat_id=None):
-        server, user, pwd = self.get_xtream_creds()
-        if not cat_id:
-            # If no cat_id provided, default to first category or top movies
-            cat_id = '122' # ENGLISH | 4K
+    def _paginate_catalog(self, data, limit=None, offset='0'):
+        """Apply bounded response pagination to an already cached provider catalogue."""
+        if limit in (None, ''):
+            return data
+        try:
+            page_size = max(1, min(int(limit), 100))
+            start = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            self.send_error(400, "Invalid catalogue pagination parameters.")
+            return None
+        return data[start:start + page_size]
 
-        if cat_id in CACHE['vod_streams_by_cat']:
-            data = CACHE['vod_streams_by_cat'][cat_id]
+    def handle_vod_streams(self, cat_id=None, limit=None, offset='0'):
+        server, user, pwd = self.get_xtream_creds()
+        cache_key = str(cat_id) if cat_id else "__all__"
+
+        if cache_key in CACHE['vod_streams_by_cat']:
+            data = CACHE['vod_streams_by_cat'][cache_key]
         else:
-            url = f'{server}/player_api.php?username={user}&password={pwd}&action=get_vod_streams&category_id={cat_id}'
+            params = {'action': 'get_vod_streams'}
+            if cat_id:
+                params['category_id'] = cat_id
+            url = xtream_api_url(server, user, pwd, **params)
             try:
-                data = fetch_json(url, timeout=12)
-                CACHE['vod_streams_by_cat'][cat_id] = data
+                data = fetch_json(url, timeout=20)
+                if not isinstance(data, list):
+                    self.send_error(502, "The upstream VOD catalogue returned an invalid response.")
+                    return
+                CACHE['vod_streams_by_cat'][cache_key] = data
             except Exception as e:
-                self.send_error(500, f"Error fetching VOD streams: {e}")
+                self.send_upstream_error("fetching VOD streams", e)
                 return
 
+        data = self._paginate_catalog(data, limit, offset)
+        if data is None:
+            return
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
@@ -438,12 +592,12 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             data = CACHE['series_categories']
         else:
             server, user, pwd = self.get_xtream_creds()
-            url = f'{server}/player_api.php?username={user}&password={pwd}&action=get_series_categories'
+            url = xtream_api_url(server, user, pwd, action='get_series_categories')
             try:
                 data = fetch_json(url, timeout=10)
                 CACHE['series_categories'] = data
             except Exception as e:
-                self.send_error(500, f"Error fetching Series categories: {e}")
+                self.send_upstream_error("fetching series categories", e)
                 return
 
         self.send_response(200)
@@ -451,22 +605,28 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(data).encode('utf-8'))
 
-    def handle_series(self, cat_id=None):
+    def handle_series(self, cat_id=None, limit=None, offset='0'):
         server, user, pwd = self.get_xtream_creds()
-        if not cat_id:
-            cat_id = '518' # Highlights / top series
+        cache_key = str(cat_id) if cat_id else "__all__"
 
-        if cat_id in CACHE['series_by_cat']:
-            data = CACHE['series_by_cat'][cat_id]
+        if cache_key in CACHE['series_by_cat']:
+            data = CACHE['series_by_cat'][cache_key]
         else:
-            url = f'{server}/player_api.php?username={user}&password={pwd}&action=get_series&category_id={cat_id}'
+            params = {'action': 'get_series'}
+            if cat_id:
+                params['category_id'] = cat_id
+            url = xtream_api_url(server, user, pwd, **params)
             try:
-                data = fetch_json(url, timeout=12)
-                CACHE['series_by_cat'][cat_id] = data
+                data = fetch_json(url, timeout=20)
+                if not isinstance(data, list):
+                    self.send_error(502, "The upstream series catalogue returned an invalid response.")
+                    return
+                CACHE['series_by_cat'][cache_key] = data
             except Exception as e:
-                self.send_error(500, f"Error fetching Series: {e}")
+                self.send_upstream_error("fetching series", e)
                 return
 
+        data = self._paginate_catalog(data, limit, offset)
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
@@ -477,7 +637,7 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(400, "Missing series_id")
             return
         server, user, pwd = self.get_xtream_creds()
-        url = f'{server}/player_api.php?username={user}&password={pwd}&action=get_series_info&series_id={series_id}'
+        url = xtream_api_url(server, user, pwd, action='get_series_info', series_id=series_id)
         try:
             data = fetch_json(url, timeout=12)
             self.send_response(200)
@@ -485,7 +645,7 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps(data).encode('utf-8'))
         except Exception as e:
-            self.send_error(500, f"Error fetching Series Info: {e}")
+            self.send_upstream_error("fetching series information", e)
 
     def handle_sports_channels(self, code):
         url = f'https://gptrtvapi.duckdns.org/api/iptv/sports/channels?code={code}'
@@ -499,16 +659,7 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(data)
                 return
         except Exception as e:
-            # Fallback sports categories
-            fallback = {
-                "ok": True,
-                "enabled": True,
-                "categories": ["Cricket", "Football", "SonyLiv", "Fancode", "Star Sports", "Willow"]
-            }
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
-            self.end_headers()
-            self.wfile.write(json.dumps(fallback).encode('utf-8'))
+            self.send_upstream_error("fetching sports channel categories", e)
 
     def handle_stream(self):
         m_hls = re.match(r'^/stream/hls/(\d+)/([a-zA-Z0-9_.-]+\.(m3u8|ts))', self.path)
@@ -559,33 +710,57 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404, "Stream not found")
 
     def handle_hls_stream(self, stream_id, filename):
+        ffmpeg_path = shutil.which('ffmpeg')
+        if not ffmpeg_path:
+            print("[HLS ERROR] FFmpeg executable is not installed or not on PATH")
+            self.send_error(503, "HLS playback is unavailable: FFmpeg is not installed on the server")
+            return
+
         server, user, pwd = self.get_xtream_creds()
         with HLS_LOCK:
             sess = HLS_SESSIONS.get(stream_id)
             if not sess or sess['proc'].poll() is not None:
                 temp_dir = os.path.join(tempfile.gettempdir(), f"gptr_hls_{stream_id}")
                 os.makedirs(temp_dir, exist_ok=True)
-                for f in os.listdir(temp_dir):
+                for name in os.listdir(temp_dir):
+                    path = os.path.join(temp_dir, name)
                     try:
-                        os.remove(os.path.join(temp_dir, f))
-                    except Exception:
+                        if os.path.isfile(path) or os.path.islink(path):
+                            os.remove(path)
+                        elif os.path.isdir(path):
+                            shutil.rmtree(path, ignore_errors=True)
+                    except OSError:
                         pass
+
                 upstream_url = f'{server}/live/{user}/{pwd}/{stream_id}.ts'
                 playlist_path = os.path.join(temp_dir, 'index.m3u8')
                 cmd = [
-                    'ffmpeg', '-y', '-hide_banner', '-loglevel', 'warning',
+                    ffmpeg_path, '-y', '-hide_banner', '-loglevel', 'error',
                     '-user_agent', USER_AGENT,
-                    '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+                    '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_at_eof', '1',
+                    '-reconnect_delay_max', '5', '-rw_timeout', '15000000',
                     '-i', upstream_url,
+                    # Preserve the provider's codecs to avoid expensive server-side transcoding.
                     '-c:v', 'copy',
                     '-c:a', 'copy',
                     '-f', 'hls',
-                    '-hls_time', '2',
-                    '-hls_list_size', '8',
-                    '-hls_flags', 'delete_segments+split_by_time',
+                    # Four-second segments give mobile clients a larger, more reliable fetch window.
+                    '-hls_time', '4',
+                    '-hls_list_size', '10',
+                    '-hls_delete_threshold', '12',
+                    # Publish completed segments atomically; clients never read a half-written .ts file.
+                    '-hls_flags', 'delete_segments+temp_file',
                     playlist_path
                 ]
-                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    proc = subprocess.Popen(
+                        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                    )
+                except OSError as exc:
+                    print(f"[HLS ERROR] Could not start FFmpeg: {type(exc).__name__}")
+                    self.send_error(503, "HLS playback could not start. Check the FFmpeg installation.")
+                    return
+
                 sess = {'proc': proc, 'dir': temp_dir, 'last_access': time.time()}
                 HLS_SESSIONS[stream_id] = sess
                 print(f"[HLS] Started FFmpeg session for stream {stream_id}")
@@ -597,13 +772,19 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
             for _ in range(140):
                 if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
                     break
+                if sess['proc'].poll() is not None:
+                    print(f"[HLS ERROR] FFmpeg exited with code {sess['proc'].returncode}")
+                    with HLS_LOCK:
+                        HLS_SESSIONS.pop(stream_id, None)
+                    self.send_error(502, "FFmpeg stopped before producing an HLS playlist. Check the upstream stream and server logs.")
+                    return
                 time.sleep(0.25)
-            if not os.path.exists(filepath):
-                self.send_error(504, "HLS generation timeout")
+
+            if not os.path.exists(filepath) or os.path.getsize(filepath) == 0:
+                self.send_error(504, "Timed out waiting for FFmpeg to generate the HLS playlist")
                 return
             try:
-                with open(filepath, 'rb') as f:
-                    content = f.read()
+                content = read_hls_file(filepath, attempts=5, delay=0.1)
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/vnd.apple.mpegurl')
                 self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
@@ -611,38 +792,33 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-            except Exception as e:
-                self.send_error(500, f"Error reading playlist: {e}")
+            except OSError:
+                self.send_error(503, "HLS playlist is temporarily being updated; retry shortly")
                 return
         else:
             if not os.path.exists(filepath):
                 for _ in range(8):
                     if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
                         break
+                    if sess['proc'].poll() is not None:
+                        self.send_error(502, "FFmpeg stopped while generating an HLS segment")
+                        return
                     time.sleep(0.25)
-            if not os.path.exists(filepath):
-                def seg_num(name):
-                    m = re.findall(r'\d+', name)
-                    return int(m[0]) if m else 0
-                ts_files = sorted([f for f in os.listdir(sess['dir']) if f.endswith('.ts')], key=seg_num)
-                if ts_files:
-                    filepath = os.path.join(sess['dir'], ts_files[0])
-                else:
-                    self.send_error(404, "Segment not found")
-                    return
+            if not os.path.exists(filepath) or os.path.getsize(filepath) == 0:
+                self.send_error(404, "HLS segment is not available yet")
+                return
             try:
-                with open(filepath, 'rb') as f:
-                    content = f.read()
+                content = read_hls_file(filepath, attempts=8, delay=0.1)
                 self.send_response(200)
                 self.send_header('Content-Type', 'video/mp2t')
-                self.send_header('Cache-Control', 'public, max-age=3600')
+                self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.send_header('Content-Length', str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)
                 return
-            except Exception as e:
-                self.send_error(500, f"Error reading segment: {e}")
+            except OSError:
+                self.send_error(404, "HLS segment expired or is not available; retry with the latest playlist")
                 return
 
     def proxy_live_stream(self, target_url):

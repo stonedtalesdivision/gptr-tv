@@ -20,9 +20,18 @@ window.GPTR_APP = {
     aspectRatioIndex: 0,
     aspectRatios: ["contain", "cover", "fill"],
     userPlaylists: JSON.parse(localStorage.getItem("gptrtv_playlists") || "[]"),
-    accessCodes: JSON.parse(localStorage.getItem("gptrtv_access_codes") || JSON.stringify([{code:"RAGHU4571",name:"Gandreti Raghu",provider:"STAR-NETWORK (livebox.pro)",activatedAt:new Date().toLocaleDateString(),expiresAt:"Active VIP Subscription",status:"ACTIVE",unlockedChannels:14740,server:"http://livebox.pro"}])),
-    activeCode: localStorage.getItem("gptrtv_active_code") || "RAGHU4571",
-    session: JSON.parse(localStorage.getItem("gptrtv_session") || JSON.stringify({success:true,name:"Gandreti Raghu",playlistType:"xtream",xtreamServer:"http://livebox.pro",xtreamUsername:"5403259",xtreamPassword:"precious6mark"})),
+    accessCodes: JSON.parse(localStorage.getItem("gptrtv_access_codes") || "[]"),
+    activeCode: localStorage.getItem("gptrtv_active_code") || "",
+    session: (() => {
+      try {
+        const saved = JSON.parse(localStorage.getItem("gptrtv_session") || "null");
+        if (!saved || typeof saved !== "object") return null;
+        const { xtreamUsername, xtreamPassword, ...safeSession } = saved;
+        return safeSession;
+      } catch {
+        return null;
+      }
+    })(),
     liveCategories: window.GPTR_CATEGORIES || [],
     liveCurrentPage: 1,
     livePageSize: 60,
@@ -36,7 +45,7 @@ window.GPTR_APP = {
   }
 };
 
-// Immediate safety binding to ensure all 14,740 unlocked channels & VOD are linked
+// Use provider-supplied catalogues when available.
 if (typeof window !== "undefined") {
   if (window.GPTR_UNLOCKED_CHANNELS && window.GPTR_UNLOCKED_CHANNELS.length > 0) {
     window.GPTR_APP.state.channels = window.GPTR_UNLOCKED_CHANNELS;
@@ -58,6 +67,64 @@ function escapeQuotes(str) {
   return String(str).replace(/'/g, "\\'").replace(/"/g, "&quot;");
 }
 
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[char]);
+}
+
+function safeMediaImageUrl(value, fallback = "img/logo.png") {
+  const url = String(value ?? "").trim();
+  if (!url) return fallback;
+  if (/^(https?:\/\/|\/|\.\/|\.\.\/|data:image\/(?:png|jpeg|gif|webp);base64,)/i.test(url)) return url;
+  return fallback;
+}
+
+function renderMediaCards(container, items, type) {
+  if (!container) return;
+  const isSeries = type === "series";
+  container.innerHTML = items.map((item, index) => {
+    const title = escapeHtml(item.title);
+    const poster = escapeHtml(safeMediaImageUrl(item.poster));
+    const rating = item.rating && item.rating !== "N/A"
+      ? `<div class="media-rating">★ ${escapeHtml(item.rating)}</div>`
+      : "";
+    const subtitle = isSeries
+      ? (item.seasonsCount ? `${escapeHtml(item.seasonsCount)} Seasons` : "TV Series")
+      : escapeHtml(item.year || "");
+    const genre = escapeHtml(item.genre || "");
+    return `
+      <div class="media-card" data-media-index="${index}" tabindex="0" role="button" aria-label="Open ${title}">
+        <div class="media-poster-wrap">
+          <img class="media-poster" src="${poster}" alt="${title}" loading="lazy" onerror="this.onerror=null;this.src='img/logo.png'">
+          ${rating}
+          <div class="media-overlay">
+            <div class="play-circle"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></div>
+          </div>
+        </div>
+        <div class="media-info">
+          <h4 class="media-title">${title}</h4>
+          <div class="media-sub"><span>${subtitle}</span><span>${genre}</span></div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  container.querySelectorAll("[data-media-index]").forEach(card => {
+    const openDetails = () => {
+      const item = items[Number(card.dataset.mediaIndex)];
+      if (item) window.openDetailModal(item, type);
+    };
+    card.addEventListener("click", openDetails);
+    card.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openDetails();
+      }
+    });
+  });
+}
+
 // Top-level Global Helper Handlers
 window.switchTab = function(tabId) {
   const s = window.GPTR_APP.state;
@@ -74,6 +141,7 @@ window.switchTab = function(tabId) {
   // Mobile sidebar and backdrop close
   document.querySelector(".sidebar")?.classList.remove("open");
   document.getElementById("sidebarBackdrop")?.classList.remove("active");
+  if (typeof setMobileSidebarOpen === "function") setMobileSidebarOpen(false);
   window.scrollTo({ top: 0, behavior: "smooth" });
 
   if (tabId === "live") renderLiveChannels();
@@ -330,9 +398,13 @@ window.openVideoPlayer = function(item, engine = null) {
       // Auto-recovery watchdog: give cold-starting satellite feeds up to 25s
       s.streamWatchdogTimer = setTimeout(() => {
         if (video.currentTime <= 0.05 && s.currentEngine === "mpegts") {
-          console.warn("[STREAM WATCHDOG] Cold start taking longer than usual, offering reconnect...");
-          window.showPlayerStatus("Connection taking longer than usual. Reconnecting...", false, true);
-          window.retryCurrentStream();
+          console.warn("[STREAM WATCHDOG] MPEG-TS did not start; trying HLS fallback.");
+          if ((window.Hls && window.Hls.isSupported()) || video.canPlayType("application/vnd.apple.mpegurl")) {
+            window.showPlayerStatus("MPEG-TS is taking too long. Switching to HLS…");
+            window.openVideoPlayer(s.currentVideoItem, "hls");
+          } else {
+            window.showPlayerStatus("Connection timed out. Check the stream or try another channel.", true, true);
+          }
         }
       }, 25000);
 
@@ -359,7 +431,8 @@ window.openVideoPlayer = function(item, engine = null) {
       console.error("MPEGTS Init exception:", e);
       window.showPlayerStatus("Player initialization error. Click Retry.", true, true);
     }
-  } else if (window.Hls && window.Hls.isSupported()) {
+  } else if (window.Hls && window.Hls.isSupported() && !(video.canPlayType("application/vnd.apple.mpegurl") && /iPhone|iPad|iPod/i.test(navigator.userAgent))) {
+    s.currentEngine = "hls";
     if (engineBtn) engineBtn.textContent = "📡 HLS";
     window.showPlayerStatus("📡 Connecting via HLS Transmuxer... (Buffering)");
 
@@ -367,16 +440,22 @@ window.openVideoPlayer = function(item, engine = null) {
     const hls = new window.Hls({
       enableWorker: true,
       lowLatencyMode: false,
-      backBufferLength: 60,
-      maxBufferLength: 30,
-      maxMaxBufferLength: 60,
-      maxBufferHole: 0.5,
-      liveSyncDurationCount: 3,
-      liveMaxLatencyDurationCount: 8,
-      manifestLoadingTimeOut: 25000,
-      manifestLoadingMaxRetry: 6,
-      fragLoadingTimeOut: 25000,
-      fragLoadingMaxRetry: 6
+      backBufferLength: 30,
+      maxBufferLength: 45,
+      maxMaxBufferLength: 90,
+      maxBufferHole: 1,
+      liveSyncDurationCount: 4,
+      liveMaxLatencyDurationCount: 12,
+      startFragPrefetch: true,
+      capLevelToPlayerSize: true,
+      manifestLoadingTimeOut: 20000,
+      manifestLoadingMaxRetry: 8,
+      manifestLoadingRetryDelay: 1000,
+      manifestLoadingMaxRetryTimeout: 12000,
+      fragLoadingTimeOut: 20000,
+      fragLoadingMaxRetry: 10,
+      fragLoadingRetryDelay: 1000,
+      fragLoadingMaxRetryTimeout: 15000
     });
     s.hls = hls;
     hls.loadSource(hlsUrl);
@@ -400,10 +479,36 @@ window.openVideoPlayer = function(item, engine = null) {
         }
       }
     });
+  } else if (video.canPlayType("application/vnd.apple.mpegurl") && (isExternalHls || streamId)) {
+    // Safari/iOS supports HLS natively even when MediaSource-based HLS.js is unavailable.
+    s.currentEngine = "native-hls";
+    if (engineBtn) engineBtn.textContent = "🍎 Native HLS";
+    video.src = isExternalHls ? streamUrl : `/stream/live/${streamId}.m3u8`;
+    video.play().catch(err => {
+      console.warn("[NATIVE HLS] Autoplay blocked:", err);
+      video.muted = true;
+      video.play().catch(console.warn);
+      window.showUnmuteBanner();
+    });
   } else {
+    s.currentEngine = "direct";
     if (engineBtn) engineBtn.textContent = "🌐 Direct";
     video.src = tsUrl;
-    video.play().catch(e => console.log(e));
+    video.play().catch(e => {
+      console.warn("[DIRECT] Playback failed:", e);
+      window.showPlayerStatus("This browser cannot play this stream format. Try switching the player engine.", true, true);
+    });
+  }
+
+  // A single startup watchdog covers HLS.js and native HLS. Never leave
+  // the user staring at an endless spinner when no media data arrives.
+  if (s.currentEngine === "hls" || s.currentEngine === "native-hls") {
+    s.streamWatchdogTimer = setTimeout(() => {
+      if (s.currentVideoItem && video.readyState < 2 && video.currentTime <= 0.05) {
+        console.warn("[STREAM WATCHDOG] HLS produced no playable media data.");
+        window.showPlayerStatus("This channel has not delivered playable video. Retry or switch channel.", true, true);
+      }
+    }, 30000);
   }
 
   showOSD();
@@ -535,19 +640,32 @@ window.openDetailModal = function(item, type) {
         const s1 = item.seasons?.[0];
         if (s1 && s1.episodes && s1.episodes.length > 0) {
           epContainer.innerHTML = `
-            <h4 style="margin-bottom: 12px; font-weight: 700;">Season ${s1.seasonNumber || 1} Episodes (${s1.episodes.length})</h4>
+            <h4 style="margin-bottom: 12px; font-weight: 700;">Season ${escapeHtml(s1.seasonNumber || 1)} Episodes (${s1.episodes.length})</h4>
             <div class="episodes-list">
-              ${s1.episodes.map(ep => `
-                <div class="episode-item" onclick="closeDetailModal(); window.openVideoPlayer({title:'${escapeQuotes(item.title)} E${ep.episodeNumber}: ${escapeQuotes(ep.title)}', epg:'TV Episode', logo:'${item.poster || ''}', streamUrl:'${ep.streamUrl}'})">
+              ${s1.episodes.map((ep, index) => `
+                <button type="button" class="episode-item" data-episode-index="${index}" style="width:100%;text-align:left;">
                   <div>
-                    <strong>E${ep.episodeNumber}. ${ep.title}</strong>
-                    <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">${ep.duration || '45m'} ${ep.overview ? '• ' + ep.overview : ''}</div>
+                    <strong>E${escapeHtml(ep.episodeNumber)}. ${escapeHtml(ep.title)}</strong>
+                    <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">${escapeHtml(ep.duration || '45m')} ${ep.overview ? '• ' + escapeHtml(ep.overview) : ''}</div>
                   </div>
-                  <button class="btn-primary" style="padding: 6px 14px; font-size: 0.8rem;">▶ Play</button>
-                </div>
+                  <span class="btn-primary" style="padding: 6px 14px; font-size: 0.8rem;">▶ Play</span>
+                </button>
               `).join("")}
             </div>
           `;
+          epContainer.querySelectorAll("[data-episode-index]").forEach(button => {
+            button.addEventListener("click", () => {
+              const episode = s1.episodes[Number(button.dataset.episodeIndex)];
+              if (!episode) return;
+              closeDetailModal();
+              window.openVideoPlayer({
+                title: `${item.title} E${episode.episodeNumber}: ${episode.title}`,
+                epg: "TV Episode",
+                logo: safeMediaImageUrl(item.poster),
+                streamUrl: episode.streamUrl
+              });
+            });
+          });
           if (playBtn) {
             const ep1 = s1.episodes[0];
             playBtn.onclick = () => {
@@ -627,80 +745,90 @@ function renderHomeView() {
 
   // 1. Home Live Channels Row (First 8 channels)
   const homeCh = document.getElementById("homeChannelPreview");
+  if (homeCh && s.channels.length === 0) {
+    homeCh.innerHTML = '<p class="empty-state">Connect your provider to load live channels.</p>';
+  }
   if (homeCh && s.channels.length > 0) {
-    homeCh.innerHTML = s.channels.slice(0, 8).map(ch => {
+    const previewChannels = s.channels.slice(0, 8);
+    homeCh.innerHTML = previewChannels.map((ch, index) => {
       const isFav = s.favorites.includes(ch.id);
       const nowTitle = ch.epg?.now?.title || "Live Stream";
-      const progress = ch.epg?.now?.progress || 50;
+      const progress = Math.max(0, Math.min(100, Number(ch.epg?.now?.progress ?? 50) || 0));
 
       return `
-        <div class="channel-card" onclick="window.openVideoPlayer({title:'${ch.name}', epg:'${nowTitle}', logo:'${ch.logo}', streamUrl:'${ch.streamUrl}', channelId:'${ch.id}'})" tabindex="0">
+        <div class="channel-card" data-home-channel-index="${index}" tabindex="0" role="button">
           <div class="channel-card-top">
             <div class="channel-logo-wrap">
-              <img class="channel-logo" src="${ch.logo}" alt="${ch.name}" onerror="this.src='img/logo.png'">
+              <img class="channel-logo" src="${escapeHtml(safeMediaImageUrl(ch.logo))}" alt="${escapeHtml(ch.name)}" onerror="this.onerror=null;this.src='img/logo.png'">
             </div>
             <div class="channel-badges">
               <span class="badge badge-red">LIVE</span>
-              <button class="fav-btn ${isFav ? 'active' : ''}" onclick="event.stopPropagation(); window.toggleFavorite('${ch.id}')">★</button>
+              <button type="button" class="fav-btn ${isFav ? 'active' : ''}" data-home-favorite-index="${index}" aria-label="Toggle favorite">★</button>
             </div>
           </div>
           <div class="channel-info">
-            <h3 class="channel-name">${ch.name}</h3>
-            <span class="channel-category">${ch.category} • ${ch.quality || 'HD'}</span>
+            <h3 class="channel-name">${escapeHtml(ch.name)}</h3>
+            <span class="channel-category">${escapeHtml(ch.category)} • ${escapeHtml(ch.quality || 'HD')}</span>
           </div>
           <div class="epg-info">
-            <div class="epg-now">▶ ${nowTitle}</div>
+            <div class="epg-now">▶ ${escapeHtml(nowTitle)}</div>
             <div class="epg-progress-bar"><div class="epg-progress-fill" style="width: ${progress}%;"></div></div>
           </div>
         </div>
       `;
     }).join("");
+
+    homeCh.querySelectorAll("[data-home-channel-index]").forEach(card => {
+      const openChannel = () => {
+        const channel = previewChannels[Number(card.dataset.homeChannelIndex)];
+        if (channel) window.openVideoPlayer({
+          title: channel.name,
+          epg: channel.epg?.now?.title || "Live Stream",
+          logo: safeMediaImageUrl(channel.logo),
+          streamUrl: channel.streamUrl,
+          channelId: channel.id,
+          stream_id: channel.stream_id || ""
+        });
+      };
+      card.addEventListener("click", event => {
+        if (!event.target.closest("[data-home-favorite-index]")) openChannel();
+      });
+      card.addEventListener("keydown", event => {
+        if ((event.key === "Enter" || event.key === " ") && !event.target.closest("[data-home-favorite-index]")) {
+          event.preventDefault();
+          openChannel();
+        }
+      });
+    });
+    homeCh.querySelectorAll("[data-home-favorite-index]").forEach(button => {
+      button.addEventListener("click", event => {
+        event.stopPropagation();
+        const channel = previewChannels[Number(button.dataset.homeFavoriteIndex)];
+        if (channel) window.toggleFavorite(channel.id);
+      });
+    });
   }
 
   // 2. Home Movies Row (First 6 movies)
   const homeMov = document.getElementById("homeMoviePreview");
   if (homeMov && s.movies.length > 0) {
-    homeMov.innerHTML = s.movies.slice(0, 6).map(m => `
-      <div class="media-card" onclick="window.openDetailModal(window.GPTR_APP.state.movies.find(x => x.id === '${m.id}'), 'movie')" tabindex="0">
-        <div class="media-poster-wrap">
-          <img class="media-poster" src="${m.poster}" alt="${m.title}" loading="lazy">
-          <div class="media-rating">★ ${m.rating}</div>
-          <div class="media-overlay">
-            <div class="play-circle"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></div>
-          </div>
-        </div>
-        <div class="media-info">
-          <h4 class="media-title">${m.title}</h4>
-          <div class="media-sub"><span>${m.year}</span><span>${m.genre}</span></div>
-        </div>
-      </div>
-    `).join("");
+    renderMediaCards(homeMov, s.movies.slice(0, 6), "movie");
+  } else if (homeMov) {
+    homeMov.innerHTML = '<p class="empty-state">Movies appear here when your provider catalogue is connected.</p>';
   }
 
-  // 3. Home Series Row (All series)
+  // 3. Home Series Row (All loaded series)
   const homeSer = document.getElementById("homeSeriesPreview");
   if (homeSer && s.series.length > 0) {
-    homeSer.innerHTML = s.series.map(ser => `
-      <div class="media-card" onclick="window.openDetailModal(window.GPTR_APP.state.series.find(x => x.id === '${ser.id}'), 'series')" tabindex="0">
-        <div class="media-poster-wrap">
-          <img class="media-poster" src="${ser.poster}" alt="${ser.title}" loading="lazy">
-          <div class="media-rating">★ ${ser.rating}</div>
-          <div class="media-overlay">
-            <div class="play-circle"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></div>
-          </div>
-        </div>
-        <div class="media-info">
-          <h4 class="media-title">${ser.title}</h4>
-          <div class="media-sub"><span>${ser.seasonsCount} Seasons</span><span>${ser.genre}</span></div>
-        </div>
-      </div>
-    `).join("");
+    renderMediaCards(homeSer, s.series, "series");
+  } else if (homeSer) {
+    homeSer.innerHTML = '<p class="empty-state">Series appear here when your provider catalogue is connected.</p>';
   }
 }
 
 function updateDOMBadges() {
   const s = window.GPTR_APP.state;
-  const countStr = s.channels.length > 1000 ? s.channels.length.toLocaleString() : `${s.channels.length}+`;
+  const countStr = s.channels.length.toLocaleString();
   const badge1 = document.getElementById("liveChannelCountBadge");
   const badge2 = document.getElementById("sidebarChannelCountBadge");
   const codeBadge = document.getElementById("codeStatusBadge");
@@ -717,10 +845,13 @@ function updateDOMBadges() {
     }
     const btn = document.getElementById("btnHeaderAccessCode");
     if (btn) {
-      btn.innerHTML = `✓ ${s.activeCode} (VIP)`;
+      btn.textContent = "✓ Access Active";
       btn.style.background = "linear-gradient(135deg, #10B981, #059669)";
       btn.style.boxShadow = "0 0 10px rgba(16, 185, 129, 0.4)";
     }
+  } else {
+    const btn = document.getElementById("btnHeaderAccessCode");
+    if (btn) btn.textContent = "Enter Access Code";
   }
 }
 
@@ -733,7 +864,7 @@ function renderLiveBanner() {
     container.innerHTML = `
       <div class="unlocked-banner">
         <div class="unlocked-banner-text">
-          ✓ <strong>VIP Access Active (${s.activeCode}):</strong> ${s.channels.length.toLocaleString()} Live Channels & Full VOD Unlocked for ${s.session?.name || "Gandreti Raghu"}
+          ✓ <strong>Provider access active:</strong> ${s.channels.length.toLocaleString()} live channels loaded for ${escapeHtml(s.session?.name || "your account")}.
         </div>
         <button class="btn-secondary" style="padding: 6px 14px; font-size: 0.8rem;" onclick="window.switchTab('codes')">Manage Code</button>
       </div>
@@ -742,7 +873,7 @@ function renderLiveBanner() {
     container.innerHTML = `
       <div class="unlock-prompt-banner">
         <div class="unlock-prompt-text">
-          🔑 <strong>Access Code Required:</strong> Enter <code>RAGHU4571</code> to unlock 10,000+ live TV channels, movies & series catalogues from server.
+          🔑 <strong>Access Code Required:</strong> Connect your subscription to load live TV, movies and series from your provider.
         </div>
         <button class="btn-primary" style="padding: 6px 16px; font-size: 0.82rem; background: linear-gradient(135deg, #F59E0B, #D97706); border:none;" onclick="window.openAccessCodeModal()">
           Enter Access Code
@@ -818,40 +949,70 @@ function renderLiveChannels(filterCategory = "All", searchQuery = "") {
   if (!grid) return;
 
   if (filtered.length === 0) {
-    grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 50px 20px; color: var(--text-muted);"><h3>No Channels found in this category</h3><p>Try selecting another category or searching for a specific channel name.</p></div>`;
+    const message = searchQuery.trim()
+      ? `No channels match "${escapeHtml(searchQuery.trim())}" in this category.`
+      : "No channels are currently assigned to this category.";
+    grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 50px 20px; color: var(--text-muted);"><h3>${message}</h3><p>Clear the search or choose another category to see more channels.</p></div>`;
     return;
   }
 
   const pageLimit = (s.liveCurrentPage || 1) * (s.livePageSize || 60);
   const paged = filtered.slice(0, pageLimit);
 
-  grid.innerHTML = paged.map(ch => {
+  grid.innerHTML = paged.map((ch, index) => {
     const isFav = s.favorites.includes(ch.id);
     const nowTitle = ch.epg?.now?.title || "Live Stream";
-    const progress = ch.epg?.now?.progress || 50;
+    const progress = Math.max(0, Math.min(100, Number(ch.epg?.now?.progress ?? 50) || 0));
 
     return `
-      <div class="channel-card" onclick="window.openVideoPlayer({title:'${escapeQuotes(ch.name)}', epg:'${escapeQuotes(nowTitle)}', logo:'${ch.logo}', streamUrl:'${ch.streamUrl}', directUrl:'${ch.directUrl || ''}', channelId:'${ch.id}', stream_id:'${ch.stream_id || ''}'})" tabindex="0">
+      <div class="channel-card" data-channel-index="${index}" tabindex="0" role="button">
         <div class="channel-card-top">
           <div class="channel-logo-wrap">
-            <img class="channel-logo" src="${ch.logo}" alt="${escapeQuotes(ch.name)}" loading="lazy" onerror="this.src='img/logo.png'">
+            <img class="channel-logo" src="${escapeHtml(ch.logo || 'img/logo.png')}" alt="${escapeHtml(ch.name)}" loading="lazy" onerror="this.onerror=null;this.src='img/logo.png'">
           </div>
           <div class="channel-badges">
             <span class="badge badge-red">LIVE</span>
-            <button class="fav-btn ${isFav ? 'active' : ''}" onclick="event.stopPropagation(); window.toggleFavorite('${ch.id}')">★</button>
+            <button class="fav-btn ${isFav ? 'active' : ''}" data-favorite-index="${index}" aria-label="Toggle favorite">★</button>
           </div>
         </div>
         <div class="channel-info">
-          <h3 class="channel-name" title="${escapeQuotes(ch.name)}">${ch.name}</h3>
-          <span class="channel-category">${ch.category} • ${ch.quality || 'HD'}</span>
+          <h3 class="channel-name" title="${escapeHtml(ch.name)}">${escapeHtml(ch.name)}</h3>
+          <span class="channel-category">${escapeHtml(ch.category)} • ${escapeHtml(ch.quality || 'HD')}</span>
         </div>
         <div class="epg-info">
-          <div class="epg-now">▶ ${nowTitle}</div>
+          <div class="epg-now">▶ ${escapeHtml(nowTitle)}</div>
           <div class="epg-progress-bar"><div class="epg-progress-fill" style="width: ${progress}%;"></div></div>
         </div>
       </div>
     `;
   }).join("");
+
+  grid.querySelectorAll("[data-channel-index]").forEach(card => {
+    const openChannel = () => {
+      const channel = paged[Number(card.dataset.channelIndex)];
+      if (channel) window.openVideoPlayer({
+        title: channel.name, epg: channel.epg?.now?.title || "Live Stream",
+        logo: channel.logo, streamUrl: channel.streamUrl, directUrl: channel.directUrl || "",
+        channelId: channel.id, stream_id: channel.stream_id || ""
+      });
+    };
+    card.addEventListener("click", event => {
+      if (!event.target.closest("[data-favorite-index]")) openChannel();
+    });
+    card.addEventListener("keydown", event => {
+      if ((event.key === "Enter" || event.key === " ") && !event.target.closest("[data-favorite-index]")) {
+        event.preventDefault();
+        openChannel();
+      }
+    });
+  });
+  grid.querySelectorAll("[data-favorite-index]").forEach(button => {
+    button.addEventListener("click", event => {
+      event.stopPropagation();
+      const channel = paged[Number(button.dataset.favoriteIndex)];
+      if (channel) window.toggleFavorite(channel.id);
+    });
+  });
 
   if (filtered.length > paged.length) {
     const paginationHtml = `
@@ -875,7 +1036,13 @@ window.loadMoreChannels = function() {
 window.selectCategoryDropdown = function(cat) {
   const s = window.GPTR_APP.state;
   s.liveCurrentPage = 1;
-  renderLiveChannels(cat, document.getElementById("globalSearch")?.value || "");
+
+  // A previous global search can remain active while the user changes tabs.
+  // Clear it so selecting a category shows that category's full channel list.
+  const globalSearch = document.getElementById("globalSearch");
+  if (globalSearch) globalSearch.value = "";
+
+  renderLiveChannels(cat, "");
 };
 
 window.renderMovieCategoryChipsList = function(categories, activeCat, queryFilter = "") {
@@ -930,7 +1097,7 @@ function renderMovies(filterGenre = "All") {
 
   const totalDisplay = document.getElementById("movieTotalDisplay");
   if (totalDisplay) {
-    const totalCount = s.vodCategories ? s.vodCategories.length : 172;
+    const totalCount = s.vodCategories ? s.vodCategories.length : 0;
     totalDisplay.textContent = `${totalCount} Movie Categories • ${s.movies.length} Movies Loaded`;
   }
 
@@ -944,89 +1111,72 @@ function renderMovies(filterGenre = "All") {
 
   if (filtered.length === 0) {
     grid.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; padding: 40px 20px; color: var(--text-muted);">
-        <h3>No movies loaded yet for "${filterGenre}"</h3>
-        <p style="margin-top: 8px;">Click "Fetch Movies" or select another category from the 172 available genres above.</p>
-        <button class="btn-primary" style="margin-top: 16px; padding: 8px 20px; border-radius: var(--radius-full);" onclick="window.selectMovieCategory('${escapeQuotes(filterGenre)}')">
-          🔄 Fetch ${filterGenre} Movies
-        </button>
+      <div class="empty-state">
+        ${s.vodCategories?.length ? "No movies are loaded in this category yet. Select a category to fetch its catalogue." : "Movie categories are unavailable. Check your provider connection and try again."}
       </div>
     `;
     return;
   }
 
-  grid.innerHTML = filtered.map(m => `
-    <div class="media-card" onclick="window.openDetailModal(window.GPTR_APP.state.movies.find(x => x.id === '${m.id}'), 'movie')" tabindex="0">
-      <div class="media-poster-wrap">
-        <img class="media-poster" src="${m.poster}" alt="${escapeQuotes(m.title)}" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=500'">
-        <div class="media-rating">★ ${m.rating}</div>
-        <div class="media-overlay">
-          <div class="play-circle"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></div>
-        </div>
-      </div>
-      <div class="media-info">
-        <h4 class="media-title">${m.title}</h4>
-        <div class="media-sub"><span>${m.year}</span><span>${m.genre}</span></div>
-      </div>
-    </div>
-  `).join("");
+  renderMediaCards(grid, filtered, "movie");
 }
 
 window.selectMovieCategory = async function(cat) {
   const s = window.GPTR_APP.state;
   s.activeMovieGenre = cat;
-
   if (cat === "All") {
     renderMovies("All");
     return;
   }
 
-  const catObj = (s.vodCategories || []).find(c => c.category_name === cat);
-  if (catObj && catObj.category_id) {
-    const catId = catObj.category_id;
-    const existing = s.movies.filter(m => String(m.categoryId) === String(catId) || m.genre === cat);
-    if (existing.length === 0) {
-      const grid = document.getElementById("movieGrid");
-      if (grid) {
-        grid.innerHTML = `
-          <div style="grid-column: 1/-1; text-align: center; padding: 60px 20px;">
-            <div class="player-spinner" style="margin: 0 auto 16px auto;"></div>
-            <p style="color: var(--text-primary); font-weight: 600;">Loading movies for ${cat}...</p>
-          </div>
-        `;
-      }
-      try {
-        const res = await fetch(`/api/catalog/vod-streams?category_id=${catId}`);
-        if (res.ok) {
-          const items = await res.json();
-          if (Array.isArray(items) && items.length > 0) {
-            const formatted = items.map(m => ({
-              id: "vod_" + m.stream_id,
-              stream_id: m.stream_id,
-              title: m.name,
-              genre: cat,
-              categoryId: String(catId),
-              year: (m.name.match(/\((\d{4})\)/) || [])[1] || "2024",
-              rating: m.rating || "8.5",
-              poster: (m.stream_icon && m.stream_icon.startsWith("http")) ? m.stream_icon : "https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=500",
-              backdrop: (m.stream_icon && m.stream_icon.startsWith("http")) ? m.stream_icon : "https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=1200",
-              streamUrl: `/stream/movie/${m.stream_id}.${m.container_extension || "mp4"}`,
-              description: `${m.name} - Ultra High Definition streaming.`,
-              quality: m.name.includes("4K") ? "4K" : "1080p",
-              duration: "135m"
-            }));
-            const existingIds = new Set(s.movies.map(m => m.id));
-            formatted.forEach(item => {
-              if (!existingIds.has(item.id)) {
-                s.movies.push(item);
-                existingIds.add(item.id);
-              }
-            });
-          }
+  const category = (s.vodCategories || []).find(item => item.category_name === cat);
+  if (!category || category.category_id == null) {
+    renderMovies(cat);
+    return;
+  }
+
+  if (!(s.loadedMovieCategories instanceof Set)) s.loadedMovieCategories = new Set();
+  const categoryId = String(category.category_id);
+  if (!s.loadedMovieCategories.has(categoryId)) {
+    const grid = document.getElementById("movieGrid");
+    if (grid) grid.innerHTML = '<p class="empty-state">Loading movies from your provider…</p>';
+    try {
+      const response = await fetch(`/api/catalog/vod-streams?category_id=${encodeURIComponent(categoryId)}`, { credentials: "same-origin" });
+      if (!response.ok) throw new Error(`Movie request failed (${response.status}).`);
+      const items = await response.json();
+      if (!Array.isArray(items)) throw new Error("Invalid movie catalogue response.");
+      const formatted = items.filter(item => item && item.stream_id != null).map(item => {
+        const extension = /^[a-z0-9]{2,5}$/i.test(String(item.container_extension || "")) ? item.container_extension : "mp4";
+        const poster = safeMediaImageUrl(item.stream_icon);
+        return {
+          id: "vod_" + item.stream_id,
+          stream_id: item.stream_id,
+          title: item.name || "Untitled movie",
+          genre: category.category_name,
+          categoryId,
+          year: (String(item.name || "").match(/\((\d{4})\)/) || [])[1] || "",
+          rating: item.rating || "N/A",
+          poster,
+          backdrop: poster,
+          streamUrl: `/stream/movie/${encodeURIComponent(item.stream_id)}.${extension}`,
+          synopsis: item.plot || item.description || "",
+          description: item.plot || item.description || "",
+          quality: /4K/i.test(item.name || "") ? "4K" : (/FHD/i.test(item.name || "") ? "FHD" : ""),
+          duration: item.duration || (Number(item.duration_secs) > 0 ? formatTime(Number(item.duration_secs)) : "")
+        };
+      });
+      const existingIds = new Set(s.movies.map(item => item.id));
+      formatted.forEach(item => {
+        if (!existingIds.has(item.id)) {
+          s.movies.push(item);
+          existingIds.add(item.id);
         }
-      } catch (e) {
-        console.warn("Error fetching movies for category", catId, e);
-      }
+      });
+      s.loadedMovieCategories.add(categoryId);
+    } catch (error) {
+      console.warn("[CATALOG] Movie category unavailable:", error);
+      if (grid) grid.innerHTML = '<p class="empty-state">Movies could not be loaded from the provider. Please try again later.</p>';
+      return;
     }
   }
 
@@ -1041,14 +1191,18 @@ window.renderSeriesCategoryChipsList = function(categories, activeCat, queryFilt
   let displayCats = categories;
   if (queryFilter && queryFilter.trim()) {
     const q = queryFilter.toLowerCase().trim();
-    displayCats = categories.filter(c => c === "All" || c === activeCat || c.toLowerCase().includes(q));
+    displayCats = categories.filter(category =>
+      category === "All" || category === activeCat || String(category).toLowerCase().includes(q)
+    );
   }
 
-  chips.innerHTML = displayCats.map(cat => {
-    const count = cat === "All" ? s.series.length : s.series.filter(ser => ser.genre === cat).length;
+  chips.innerHTML = displayCats.map(category => {
+    const count = category === "All"
+      ? s.series.length
+      : s.series.filter(item => item.genre === category).length;
     return `
-      <button class="chip ${cat === activeCat ? 'active' : ''}" onclick="window.selectSeriesCategory('${escapeQuotes(cat)}')">
-        ${cat} <span class="chip-count">${count > 0 ? count : ''}</span>
+      <button class="chip ${category === activeCat ? 'active' : ''}" onclick="window.selectSeriesCategory('${escapeQuotes(category)}')">
+        ${escapeHtml(category)} <span class="chip-count">${count > 0 ? count : ''}</span>
       </button>
     `;
   }).join("");
@@ -1085,7 +1239,7 @@ function renderSeries(filterGenre = "All") {
 
   const totalDisplay = document.getElementById("seriesTotalDisplay");
   if (totalDisplay) {
-    const totalCount = s.seriesCategories ? s.seriesCategories.length : 301;
+    const totalCount = s.seriesCategories ? s.seriesCategories.length : 0;
     totalDisplay.textContent = `${totalCount} TV Series Categories • ${s.series.length} Shows Loaded`;
   }
 
@@ -1099,87 +1253,68 @@ function renderSeries(filterGenre = "All") {
 
   if (filtered.length === 0) {
     grid.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; padding: 40px 20px; color: var(--text-muted);">
-        <h3>No TV series loaded yet for "${filterGenre}"</h3>
-        <p style="margin-top: 8px;">Click "Fetch Series" or select another category from the 301 available categories above.</p>
-        <button class="btn-primary" style="margin-top: 16px; padding: 8px 20px; border-radius: var(--radius-full);" onclick="window.selectSeriesCategory('${escapeQuotes(filterGenre)}')">
-          🔄 Fetch ${filterGenre} Series
-        </button>
+      <div class="empty-state">
+        ${s.seriesCategories?.length ? "No series are loaded in this category yet. Select a category to fetch its catalogue." : "Series categories are unavailable. Check your provider connection and try again."}
       </div>
     `;
     return;
   }
 
-  grid.innerHTML = filtered.map(ser => `
-    <div class="media-card" onclick="window.openDetailModal(window.GPTR_APP.state.series.find(x => x.id === '${ser.id}'), 'series')" tabindex="0">
-      <div class="media-poster-wrap">
-        <img class="media-poster" src="${ser.poster}" alt="${escapeQuotes(ser.title)}" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=500'">
-        <div class="media-rating">★ ${ser.rating}</div>
-        <div class="media-overlay">
-          <div class="play-circle"><svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></div>
-        </div>
-      </div>
-      <div class="media-info">
-        <h4 class="media-title">${ser.title}</h4>
-        <div class="media-sub"><span>${ser.seasonsCount || 1} Seasons</span><span>${ser.genre}</span></div>
-      </div>
-    </div>
-  `).join("");
+  renderMediaCards(grid, filtered, "series");
 }
 
 window.selectSeriesCategory = async function(cat) {
   const s = window.GPTR_APP.state;
   s.activeSeriesGenre = cat;
-
   if (cat === "All") {
     renderSeries("All");
     return;
   }
 
-  const catObj = (s.seriesCategories || []).find(c => c.category_name === cat);
-  if (catObj && catObj.category_id) {
-    const catId = catObj.category_id;
-    const existing = s.series.filter(ser => String(ser.categoryId) === String(catId) || ser.genre === cat);
-    if (existing.length === 0) {
-      const grid = document.getElementById("seriesGrid");
-      if (grid) {
-        grid.innerHTML = `
-          <div style="grid-column: 1/-1; text-align: center; padding: 60px 20px;">
-            <div class="player-spinner" style="margin: 0 auto 16px auto;"></div>
-            <p style="color: var(--text-primary); font-weight: 600;">Loading TV series for ${cat}...</p>
-          </div>
-        `;
-      }
-      try {
-        const res = await fetch(`/api/catalog/series?category_id=${catId}`);
-        if (res.ok) {
-          const items = await res.json();
-          if (Array.isArray(items) && items.length > 0) {
-            const formatted = items.map(ser => ({
-              id: "ser_" + ser.series_id,
-              series_id: ser.series_id,
-              title: ser.name,
-              genre: cat,
-              categoryId: String(catId),
-              seasonsCount: 1,
-              rating: ser.rating || "8.0",
-              poster: (ser.cover && ser.cover.startsWith("http")) ? ser.cover : "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=500",
-              backdrop: (ser.cover && ser.cover.startsWith("http")) ? ser.cover : "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=1200",
-              description: `${ser.name} - Complete Series & Episodes.`,
-              quality: "HD"
-            }));
-            const existingIds = new Set(s.series.map(ser => ser.id));
-            formatted.forEach(item => {
-              if (!existingIds.has(item.id)) {
-                s.series.push(item);
-                existingIds.add(item.id);
-              }
-            });
-          }
+  const category = (s.seriesCategories || []).find(item => item.category_name === cat);
+  if (!category || category.category_id == null) {
+    renderSeries(cat);
+    return;
+  }
+
+  if (!(s.loadedSeriesCategories instanceof Set)) s.loadedSeriesCategories = new Set();
+  const categoryId = String(category.category_id);
+  if (!s.loadedSeriesCategories.has(categoryId)) {
+    const grid = document.getElementById("seriesGrid");
+    if (grid) grid.innerHTML = '<p class="empty-state">Loading series from your provider…</p>';
+    try {
+      const response = await fetch(`/api/catalog/series?category_id=${encodeURIComponent(categoryId)}`, { credentials: "same-origin" });
+      if (!response.ok) throw new Error(`Series request failed (${response.status}).`);
+      const items = await response.json();
+      if (!Array.isArray(items)) throw new Error("Invalid series catalogue response.");
+      const formatted = items.filter(item => item && item.series_id != null).map(item => {
+        const poster = safeMediaImageUrl(item.cover);
+        return {
+          id: "ser_" + item.series_id,
+          series_id: item.series_id,
+          title: item.name || "Untitled series",
+          genre: category.category_name,
+          categoryId,
+          seasonsCount: item.seasons_count || item.seasonsCount || null,
+          rating: item.rating || "N/A",
+          poster,
+          backdrop: poster,
+          synopsis: item.plot || item.description || "",
+          description: item.plot || item.description || ""
+        };
+      });
+      const existingIds = new Set(s.series.map(item => item.id));
+      formatted.forEach(item => {
+        if (!existingIds.has(item.id)) {
+          s.series.push(item);
+          existingIds.add(item.id);
         }
-      } catch (e) {
-        console.warn("Error fetching series for category", catId, e);
-      }
+      });
+      s.loadedSeriesCategories.add(categoryId);
+    } catch (error) {
+      console.warn("[CATALOG] Series category unavailable:", error);
+      if (grid) grid.innerHTML = '<p class="empty-state">Series could not be loaded from the provider. Please try again later.</p>';
+      return;
     }
   }
 
@@ -1187,124 +1322,163 @@ window.selectSeriesCategory = async function(cat) {
 };
 
 function renderCricketSection() {
-  const data = window.GPTR_DATA.cricket;
   const container = document.getElementById("cricketCardContainer");
-  if (!container || !data) return;
+  if (!container) return;
+  const channels = window.GPTR_APP.state.channels || [];
+  const sportsChannels = channels.filter(channel =>
+    /sport|cricket|football|soccer|tennis|motorsport|racing|golf|basketball|rugby|hockey|fight|wrestling/i
+      .test(`${channel.category || ""} ${channel.name || ""}`)
+  );
+
+  if (sportsChannels.length === 0) {
+    container.innerHTML = '<p class="empty-state">No sports channels were found in your connected provider catalogue.</p>';
+    return;
+  }
 
   container.innerHTML = `
-    <div class="cricket-card-wrap">
-      <div class="cricket-header">
-        <div>
-          <span class="badge badge-red" style="margin-right: 8px;">LIVE CRICKET</span>
-          <strong>${data.match.title}</strong>
-        </div>
-        <span class="cricket-series">${data.match.venue}</span>
-      </div>
-
-      <div class="cricket-teams-row">
-        <div class="team-box">
-          <div class="team-name">India (Batting)</div>
-          <div class="team-score">${data.match.indiaScore}</div>
-          <div style="font-size: 0.85rem; color: #10B981; margin-top: 4px;">${data.match.lead} (${data.match.runRate})</div>
-        </div>
-        <div class="team-box">
-          <div class="team-name">Australia</div>
-          <div class="team-score">${data.match.australiaScore}</div>
-          <div style="font-size: 0.85rem; color: var(--text-muted); margin-top: 4px;">1st Innings: Trail by 64 runs</div>
-        </div>
-      </div>
-
-      <div class="cricket-stats-grid">
-        <div class="batsmen-table">
-          <div style="font-weight: 700; margin-bottom: 8px; font-size: 0.9rem;">Current Batsmen</div>
-          ${data.match.batsmen.map(b => `
-            <div class="table-row">
-              <span><strong>${b.name}</strong> ${b.onStrike ? '*' : ''}</span>
-              <span><strong>${b.runs}</strong> (${b.balls}) • ${b.fours}x4 ${b.sixes}x6 • SR: ${b.sr}</span>
-            </div>
-          `).join("")}
-          <div class="balls-ticker">
-            <span style="font-size: 0.8rem; color: var(--text-muted);">This Over:</span>
-            ${data.match.recentBalls.map(ball => {
-              let cls = "";
-              if (ball === "4") cls = "ball-four";
-              if (ball === "6") cls = "ball-six";
-              if (ball === "W") cls = "ball-wicket";
-              return `<div class="ball-circle ${cls}">${ball}</div>`;
-            }).join("")}
+    <div class="media-grid">
+      ${sportsChannels.map((channel, index) => `
+        <button type="button" class="channel-card" data-sports-channel-index="${index}" style="text-align:left;border:0;color:inherit;">
+          <div class="channel-card-top">
+            <div class="channel-logo-wrap"><img class="channel-logo" src="${escapeHtml(safeMediaImageUrl(channel.logo))}" alt="${escapeHtml(channel.name)}" loading="lazy"></div>
+            <span class="badge badge-red">LIVE CHANNEL</span>
           </div>
-        </div>
-
-        <div class="bowler-box">
-          <div style="font-weight: 700; margin-bottom: 8px; font-size: 0.9rem;">Current Bowler</div>
-          <div style="font-size: 1.05rem; font-weight: 800;">${data.match.bowler.name}</div>
-          <div style="margin-top: 6px; font-size: 0.88rem; color: var(--text-secondary);">
-            ${data.match.bowler.overs} ov • ${data.match.bowler.maidens} M • ${data.match.bowler.runs} R • ${data.match.bowler.wickets} W
+          <div class="channel-info">
+            <h3 class="channel-name">${escapeHtml(channel.name)}</h3>
+            <span class="channel-category">${escapeHtml(channel.category || "Sports")}</span>
           </div>
-          <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Econ: ${data.match.bowler.economy}</div>
-        </div>
-      </div>
-
-      <div style="margin-top: 24px;">
-        <h4 style="font-size: 0.95rem; font-weight: 700; margin-bottom: 10px;">Live Ball-by-Ball Commentary</h4>
-        <div style="display: flex; flex-direction: column; gap: 8px;">
-          ${data.match.commentary.map(comm => `
-            <div style="background: rgba(0,0,0,0.25); padding: 10px 14px; border-radius: var(--radius-sm); font-size: 0.88rem;">
-              <strong style="color: var(--brand-red); margin-right: 8px;">${comm.over}</strong>
-              <span>${comm.text}</span>
-            </div>
-          `).join("")}
-        </div>
-      </div>
+        </button>
+      `).join("")}
     </div>
   `;
+
+  container.querySelectorAll("[data-sports-channel-index]").forEach(card => {
+    card.addEventListener("click", () => {
+      const channel = sportsChannels[Number(card.dataset.sportsChannelIndex)];
+      if (!channel) return;
+      window.openVideoPlayer({
+        title: channel.name,
+        epg: channel.category || "Sports",
+        logo: safeMediaImageUrl(channel.logo),
+        streamUrl: channel.streamUrl,
+        channelId: channel.id,
+        stream_id: channel.stream_id || ""
+      });
+    });
+  });
 }
 
 function renderBiggBoss() {
-  const bb = window.GPTR_DATA.bigboss;
   const grid = document.getElementById("multicamGrid");
-  if (!grid || !bb) return;
+  if (!grid) return;
+  const channels = window.GPTR_APP.state.channels || [];
+  const feeds = channels.filter(channel =>
+    /bigg[\s_-]*boss/i.test(`${channel.category || ""} ${channel.name || ""}`)
+  );
 
-  grid.innerHTML = bb.feeds.map(feed => `
-    <div class="multicam-feed" onclick="window.openVideoPlayer({title:'Bigg Boss 24/7 - ${feed.name}', epg:'${bb.season} Live Feed', logo:'img/logo.png', streamUrl:'${feed.streamUrl}'})">
+  if (feeds.length === 0) {
+    grid.innerHTML = '<p class="empty-state">No Bigg Boss live channels are present in your connected provider catalogue.</p>';
+    return;
+  }
+
+  grid.innerHTML = feeds.map((channel, index) => `
+    <button type="button" class="multicam-feed" data-bigg-boss-feed-index="${index}" style="text-align:left;border:0;color:inherit;">
       <div class="multicam-thumb-wrap">
-        <img src="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=600&auto=format&fit=crop&q=70" alt="${feed.name}">
-        <div class="cam-badge">🔴 ${feed.camera}</div>
+        <img src="${escapeHtml(safeMediaImageUrl(channel.logo))}" alt="${escapeHtml(channel.name)}" loading="lazy">
+        <div class="cam-badge">LIVE CHANNEL</div>
         <div class="play-circle" style="position: absolute;">
           <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
         </div>
       </div>
       <div class="multicam-feed-info">
-        <div>
-          <strong>${feed.name}</strong>
-          <div style="font-size: 0.8rem; color: var(--text-muted);">${bb.season} • 24x7 Live Feed</div>
-        </div>
+        <div><strong>${escapeHtml(channel.name)}</strong><div style="font-size:0.8rem;color:var(--text-muted);">${escapeHtml(channel.category || "Bigg Boss")}</div></div>
         <span class="badge badge-red">LIVE</span>
       </div>
-    </div>
+    </button>
   `).join("");
+
+  grid.querySelectorAll("[data-bigg-boss-feed-index]").forEach(card => {
+    card.addEventListener("click", () => {
+      const channel = feeds[Number(card.dataset.biggBossFeedIndex)];
+      if (!channel) return;
+      window.openVideoPlayer({
+        title: channel.name,
+        epg: channel.category || "Bigg Boss",
+        logo: safeMediaImageUrl(channel.logo),
+        streamUrl: channel.streamUrl,
+        channelId: channel.id,
+        stream_id: channel.stream_id || ""
+      });
+    });
+  });
 }
+
 
 function renderMusicSection() {
-  const songs = window.GPTR_DATA.music.trending;
   const list = document.getElementById("songList");
   if (!list) return;
+  const channels = window.GPTR_APP.state.channels || [];
+  const musicChannels = channels.filter(channel =>
+    /music|mtv|vh1|club|radio|beats/i.test(`${channel.category || ""} ${channel.name || ""}`)
+  );
 
-  list.innerHTML = songs.map((s, i) => `
-    <div class="song-item ${s.id === window.GPTR_APP.state.currentTrack?.id ? 'active' : ''}" onclick="playTrack(window.GPTR_DATA.music.trending[${i}])">
+  const lyrics = document.getElementById("lyricsScroll");
+  if (lyrics) {
+    lyrics.textContent = "Synced lyrics require a separate licensed on-demand music provider.";
+  }
+
+  const state = window.GPTR_APP.state;
+  state.currentTrack = null;
+  state.isPlayingMusic = false;
+  state.audioElement.pause();
+  state.audioElement.removeAttribute("src");
+  state.audioElement.load();
+  ["musicPlayBtn", "musicPrevBtn", "musicNextBtn", "musicProgress"].forEach(id => {
+    const control = document.getElementById(id);
+    if (control) control.disabled = true;
+  });
+  const title = document.getElementById("musicTitle");
+  const artist = document.getElementById("musicArtist");
+  const thumb = document.getElementById("musicThumb");
+  const current = document.getElementById("musicTimeCurrent");
+  const total = document.getElementById("musicTimeTotal");
+  if (title) title.textContent = "Live music channels";
+  if (artist) artist.textContent = "From your connected TV provider";
+  if (thumb) thumb.src = "img/logo.png";
+  if (current) current.textContent = "0:00";
+  if (total) total.textContent = "0:00";
+
+  if (musicChannels.length === 0) {
+    list.innerHTML = '<p class="empty-state">No music channels were found in your connected provider catalogue.</p>';
+    return;
+  }
+
+  list.innerHTML = musicChannels.map((channel, index) => `
+    <button type="button" class="song-item" data-music-channel-index="${index}" style="width:100%;text-align:left;border:0;color:inherit;">
       <div class="song-left">
-        <img class="song-cover" src="${s.cover}" alt="${s.title}">
-        <div>
-          <div class="song-title">${s.title}</div>
-          <div class="song-artist">${s.artist} • ${s.album}</div>
-        </div>
+        <img class="song-cover" src="${escapeHtml(safeMediaImageUrl(channel.logo))}" alt="${escapeHtml(channel.name)}" loading="lazy">
+        <div><div class="song-title">${escapeHtml(channel.name)}</div><div class="song-artist">${escapeHtml(channel.category || "Music")}</div></div>
       </div>
-      <div style="font-size: 0.85rem; color: var(--text-muted);">${s.duration}</div>
-    </div>
+      <span class="badge badge-red">LIVE</span>
+    </button>
   `).join("");
 
-  renderLyrics();
+  list.querySelectorAll("[data-music-channel-index]").forEach(button => {
+    button.addEventListener("click", () => {
+      const channel = musicChannels[Number(button.dataset.musicChannelIndex)];
+      if (!channel) return;
+      window.openVideoPlayer({
+        title: channel.name,
+        epg: channel.category || "Music",
+        logo: safeMediaImageUrl(channel.logo),
+        streamUrl: channel.streamUrl,
+        channelId: channel.id,
+        stream_id: channel.stream_id || ""
+      });
+    });
+  });
 }
+
 
 function playTrack(track) {
   const s = window.GPTR_APP.state;
@@ -1331,13 +1505,29 @@ function playTrack(track) {
 function renderLyrics() {
   const s = window.GPTR_APP.state;
   const scroll = document.getElementById("lyricsScroll");
-  if (!scroll || !s.currentTrack?.lyrics) return;
+  if (!scroll || !Array.isArray(s.currentTrack?.lyrics)) return;
 
-  scroll.innerHTML = s.currentTrack.lyrics.map((l, i) => `
-    <div class="lyrics-line ${i === s.currentLyricIndex ? 'active' : ''}" onclick="window.GPTR_APP.state.audioElement.currentTime=${l.time}">
-      ${l.text}
+  scroll.innerHTML = s.currentTrack.lyrics.map((line, index) => `
+    <div class="lyrics-line ${index === s.currentLyricIndex ? 'active' : ''}" data-lyric-index="${index}" role="button" tabindex="0">
+      ${escapeHtml(line.text)}
     </div>
   `).join("");
+
+  scroll.querySelectorAll("[data-lyric-index]").forEach(item => {
+    const seekToLyric = () => {
+      const line = s.currentTrack?.lyrics?.[Number(item.dataset.lyricIndex)];
+      const time = Number(line?.time);
+      if (!Number.isFinite(time) || time < 0 || !s.audioElement) return;
+      s.audioElement.currentTime = time;
+    };
+    item.addEventListener("click", seekToLyric);
+    item.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        seekToLyric();
+      }
+    });
+  });
 }
 
 function renderChannelDrawer() {
@@ -1605,11 +1795,29 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Mobile Menu & Backdrop toggle
-  document.getElementById("menuToggle")?.addEventListener("click", () => {
-    const sb = document.querySelector(".sidebar");
-    const bd = document.getElementById("sidebarBackdrop");
-    if (sb) sb.classList.toggle("open");
-    if (bd) bd.classList.toggle("active");
+  const mobileSidebar = document.querySelector(".sidebar");
+  const mobileMenuToggle = document.getElementById("menuToggle");
+  const mobileBackdrop = document.getElementById("sidebarBackdrop");
+  window.setMobileSidebarOpen = function(isOpen) {
+    if (!mobileSidebar) return;
+    const open = Boolean(isOpen);
+    mobileSidebar.classList.toggle("open", open);
+    if (mobileBackdrop) mobileBackdrop.classList.toggle("active", open);
+    if (mobileMenuToggle) mobileMenuToggle.setAttribute("aria-expanded", String(open));
+  };
+  mobileMenuToggle?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    window.setMobileSidebarOpen(!mobileSidebar?.classList.contains("open"));
+  });
+  document.addEventListener("click", (event) => {
+    if (!mobileSidebar?.classList.contains("open")) return;
+    if (mobileSidebar.contains(event.target) || mobileMenuToggle?.contains(event.target)) return;
+    window.setMobileSidebarOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !mobileSidebar?.classList.contains("open")) return;
+    window.setMobileSidebarOpen(false);
+    mobileMenuToggle?.focus();
   });
 
   // Hero Dots
@@ -1688,15 +1896,74 @@ document.addEventListener("DOMContentLoaded", () => {
     window.setPlayerAspectRatio(mode);
   });
 
-  pipBtn?.addEventListener("click", () => {
-    if (document.pictureInPictureElement) document.exitPictureInPicture();
-    else if (video.requestPictureInPicture) video.requestPictureInPicture();
-  });
+  // Support standard Picture-in-Picture and Safari's native video presentation mode.
+  const togglePlayerPiP = async () => {
+    try {
+      if (document.pictureInPictureElement) {
+        if (typeof document.exitPictureInPicture === "function") {
+          await document.exitPictureInPicture();
+        }
+        return;
+      }
 
-  fsBtn?.addEventListener("click", () => {
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
-    else document.exitFullscreen().catch(() => {});
-  });
+      if (video.webkitPresentationMode && typeof video.webkitSetPresentationMode === "function") {
+        const nextMode = video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+        video.webkitSetPresentationMode(nextMode);
+        return;
+      }
+
+      if (video.disablePictureInPicture) {
+        console.info("[Player] Picture-in-Picture is disabled for this video.");
+        return;
+      }
+
+      if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function") {
+        await video.requestPictureInPicture();
+        return;
+      }
+
+      console.info("[Player] Picture-in-Picture is not supported by this browser.");
+    } catch (error) {
+      console.warn("[Player] Picture-in-Picture request failed:", error);
+    }
+  };
+
+  pipBtn?.addEventListener("click", togglePlayerPiP);
+
+  // Use the standard Fullscreen API where available, with Safari/iOS video fallback.
+  const togglePlayerFullscreen = async () => {
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) {
+        try { await document.exitFullscreen(); }
+        catch (error) { console.warn("[Player] Could not exit fullscreen:", error); }
+      }
+      return;
+    }
+
+    // iPhone Safari exposes native fullscreen on the video element rather than the page.
+    if (typeof video.webkitEnterFullscreen === "function" && !document.fullscreenEnabled) {
+      try { video.webkitEnterFullscreen(); }
+      catch (error) { console.warn("[Player] Native video fullscreen unavailable:", error); }
+      return;
+    }
+
+    const fullscreenTarget = document.getElementById("videoPlayerModal") || video;
+    if (typeof fullscreenTarget.requestFullscreen === "function") {
+      try { await fullscreenTarget.requestFullscreen(); }
+      catch (error) {
+        console.warn("[Player] Fullscreen request was rejected:", error);
+        if (typeof video.webkitEnterFullscreen === "function") {
+          try { video.webkitEnterFullscreen(); }
+          catch (fallbackError) { console.warn("[Player] Native fullscreen fallback failed:", fallbackError); }
+        }
+      }
+    } else if (typeof video.webkitEnterFullscreen === "function") {
+      try { video.webkitEnterFullscreen(); }
+      catch (error) { console.warn("[Player] Native video fullscreen unavailable:", error); }
+    }
+  };
+
+  fsBtn?.addEventListener("click", togglePlayerFullscreen);
 
   closeBtn?.addEventListener("click", window.closeVideoPlayer);
   backBtn?.addEventListener("click", window.closeVideoPlayer);
@@ -1859,8 +2126,7 @@ document.addEventListener("DOMContentLoaded", () => {
           break;
         case "f":
         case "F":
-          if (!document.fullscreenElement) document.documentElement.requestFullscreen();
-          else document.exitFullscreen();
+          togglePlayerFullscreen();
           break;
         case "m":
         case "M":
@@ -1878,57 +2144,28 @@ document.addEventListener("DOMContentLoaded", () => {
     const q = e.target.value.trim().toLowerCase();
     if (s.currentTab === "live") renderLiveChannels(s.activeCategory, q);
     else if (s.currentTab === "movies") {
-      let filtered = s.movies.filter(m => m.title.toLowerCase().includes(q) || m.genre.toLowerCase().includes(q));
+      let filtered = s.movies.filter(m =>
+        String(m.title || "").toLowerCase().includes(q) ||
+        String(m.genre || "").toLowerCase().includes(q)
+      );
       const grid = document.getElementById("movieGrid");
-      if (grid) {
-        grid.innerHTML = filtered.map(m => `
-          <div class="media-card" onclick="window.openDetailModal(window.GPTR_APP.state.movies.find(x => x.id === '${m.id}'), 'movie')">
-            <div class="media-poster-wrap"><img class="media-poster" src="${m.poster}" alt="${m.title}"><div class="media-rating">★ ${m.rating}</div></div>
-            <div class="media-info"><h4 class="media-title">${m.title}</h4><div class="media-sub"><span>${m.year}</span><span>${m.genre}</span></div></div>
-          </div>
-        `).join("");
-      }
+      if (grid) renderMediaCards(grid, filtered, "movie");
     }
   });
 
   // Initial Renders
-  // Immediately load all 172 VOD categories and 301 Series categories from static JSON
-  try {
-    fetch('/unlocked_vod_categories.json')
-      .then(r => r.json())
-      .then(cats => {
-        if (Array.isArray(cats)) {
-          window.GPTR_APP.state.vodCategories = cats;
-          if (window.GPTR_APP.state.currentTab === "movies") renderMovies();
-        }
-      }).catch(e => console.warn("Failed loading vod_categories.json", e));
-
-    fetch('/unlocked_series_categories.json')
-      .then(r => r.json())
-      .then(cats => {
-        if (Array.isArray(cats)) {
-          window.GPTR_APP.state.seriesCategories = cats;
-          if (window.GPTR_APP.state.currentTab === "series") renderSeries();
-        }
-      }).catch(e => console.warn("Failed loading series_categories.json", e));
-  } catch (e) {}
+  // Catalogue categories are loaded only after provider authentication.
 
   renderHomeView();
   renderLiveChannels();
   renderMovies();
   renderSeries();
+  renderMusicSection();
+  renderBiggBoss();
+  renderCricketSection();
   renderAccessCodes();
 
-  // Access Code Button Listeners
-  document.getElementById("btnActivateCode")?.addEventListener("click", () => {
-    const val = document.getElementById("accessCodeInput")?.value;
-    window.activateAccessCode(val, "codeStatusMsg");
-  });
-
-  document.getElementById("btnModalActivateCode")?.addEventListener("click", () => {
-    const val = document.getElementById("modalAccessCodeInput")?.value;
-    window.activateAccessCode(val, "modalCodeStatusMsg");
-  });
+  // Access-code buttons invoke validation directly from their HTML onclick handlers.
 });
 
 window.openAccessCodeModal = function() {
@@ -1940,119 +2177,130 @@ window.closeAccessCodeModal = function() {
   document.getElementById("accessCodeModal")?.classList.remove("active");
 };
 
-window.loadUnlockedCatalog = async function(session, code) {
+window.loadUnlockedCatalog = async function(session, code, allowAuthRefresh = true) {
   const s = window.GPTR_APP.state;
   s.isLoadingCatalog = true;
-
-  console.log("[CATALOG] Fetching 14,740+ channels and VOD from server...");
+  s.channels = [];
+  s.movies = [];
+  s.series = [];
+  s.vodCategories = [];
+  s.seriesCategories = [];
+  s.loadedMovieCategories = new Set();
+  s.loadedSeriesCategories = new Set();
   renderLiveBanner();
 
+  const fetchJson = async (path) => {
+    const response = await fetch(path, { credentials: "same-origin" });
+    if (!response.ok) throw new Error(`Catalogue request failed (${response.status}).`);
+    return response.json();
+  };
+
   try {
-    // 1. Fetch categories
-    const catMap = {};
+    let liveCategories;
     try {
-      const catRes = await fetch("/api/catalog/live-categories");
-      if (catRes.ok) {
-        const cats = await catRes.json();
-        s.liveCategories = cats;
-        cats.forEach(c => { catMap[c.category_id] = c.category_name; });
-      }
-    } catch (e) {
-      console.warn("Failed to fetch live categories:", e);
-    }
-
-    // 2. Fetch live streams (14,740 channels!)
-    try {
-      const streamRes = await fetch("/api/catalog/live-streams");
-      if (streamRes.ok) {
-        const streams = await streamRes.json();
-        console.log(`[CATALOG] Successfully received ${streams.length} channels from server!`);
-
-        s.channels = streams.map(item => ({
-          id: "xtream_" + item.stream_id,
-          stream_id: item.stream_id,
-          num: item.num,
-          name: item.name,
-          category: catMap[item.category_id] || "General Live",
-          categoryId: item.category_id,
-          logo: (item.stream_icon && item.stream_icon.startsWith("http")) ? item.stream_icon : "img/logo.png",
-          streamUrl: `/stream/live/${item.stream_id}.m3u8`,
-          directUrl: `http://livebox.pro/live/5403259/precious6mark/${item.stream_id}.ts`,
-          quality: item.name.includes("4K") ? "4K" : (item.name.includes("FHD") ? "FHD" : "HD"),
-          epg: {
-            now: { title: item.name + " Live Broadcast", progress: 50 }
+      const response = await fetch("/api/catalog/live-categories", { credentials: "same-origin" });
+      if (response.status === 401 && allowAuthRefresh && code) {
+        const authRes = await fetch("/api/iptv/validate-code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code })
+        });
+        if (authRes.ok) {
+          const authData = await authRes.json();
+          if (authData.success) {
+            const { xtreamUsername, xtreamPassword, ...safeSession } = authData;
+            s.activeCode = code;
+            s.session = safeSession;
+            localStorage.setItem("gptrtv_active_code", code);
+            localStorage.setItem("gptrtv_session", JSON.stringify(safeSession));
+            return await window.loadUnlockedCatalog(safeSession, code, false);
           }
-        }));
-        s.unlockedChannelsCount = s.channels.length;
-      }
-    } catch (e) {
-      console.warn("Failed to fetch live streams:", e);
-    }
-
-    // 3. Fetch VOD categories and top movies
-    try {
-      const vodCatRes = await fetch("/api/catalog/vod-categories");
-      if (vodCatRes.ok) {
-        const vodCats = await vodCatRes.json();
-        const vodMap = {};
-        vodCats.forEach(c => { vodMap[c.category_id] = c.category_name; });
-
-        const vodRes = await fetch("/api/catalog/vod-streams?category_id=122");
-        if (vodRes.ok) {
-          const vodStreams = await vodRes.json();
-          s.movies = vodStreams.slice(0, 100).map(m => ({
-            id: "vod_" + m.stream_id,
-            stream_id: m.stream_id,
-            title: m.name,
-            genre: vodMap[m.category_id] || "Action",
-            categoryId: m.category_id,
-            year: (m.name.match(/\((\d{4})\)/) || [])[1] || "2024",
-            rating: m.rating || "8.5",
-            poster: (m.stream_icon && m.stream_icon.startsWith("http")) ? m.stream_icon : "https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=500",
-            backdrop: (m.stream_icon && m.stream_icon.startsWith("http")) ? m.stream_icon : "https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=1200",
-            streamUrl: `/stream/movie/${m.stream_id}.${m.container_extension || "mp4"}`,
-            description: `${m.name} - Ultra High Definition streaming.`,
-            quality: m.name.includes("4K") ? "4K" : "1080p",
-            duration: "135m"
-          }));
         }
+        s.activeCode = null;
+        s.session = null;
+        localStorage.removeItem("gptrtv_active_code");
+        localStorage.removeItem("gptrtv_session");
+        throw new Error("Your session expired. Please enter your access code again.");
       }
-    } catch (e) {
-      console.warn("VOD load error:", e);
+      if (!response.ok) throw new Error(`Live categories unavailable (${response.status}).`);
+      liveCategories = await response.json();
+      if (!Array.isArray(liveCategories)) throw new Error("Invalid live category response.");
+      s.liveCategories = liveCategories;
+    } catch (error) {
+      if (error.message === "Your session expired. Please enter your access code again.") throw error;
+      console.warn("[CATALOG] Live categories unavailable:", error);
+      liveCategories = [];
     }
 
-    // 4. Fetch Series
+    const liveCategoryNames = new Map(
+      liveCategories.map(category => [String(category.category_id), category.category_name])
+    );
+
     try {
-      const serRes = await fetch("/api/catalog/series?category_id=518");
-      if (serRes.ok) {
-        const serStreams = await serRes.json();
-        s.series = serStreams.map(ser => ({
-          id: "ser_" + ser.series_id,
-          series_id: ser.series_id,
-          title: ser.name,
-          genre: "Highlights & Sports",
-          rating: ser.rating || "8.0",
-          poster: (ser.cover && ser.cover.startsWith("http")) ? ser.cover : "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=500",
-          backdrop: (ser.cover && ser.cover.startsWith("http")) ? ser.cover : "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=1200",
-          seasonsCount: 1,
-          description: ser.plot || `${ser.name} - Complete highlights series.`,
-          episodes: []
-        }));
-      }
-    } catch (e) {
-      console.warn("Series load error:", e);
+      const streams = await fetchJson("/api/catalog/live-streams");
+      if (!Array.isArray(streams)) throw new Error("Invalid live stream response.");
+      s.channels = streams.filter(item => item && item.stream_id != null).map(item => ({
+        id: "xtream_" + item.stream_id,
+        stream_id: item.stream_id,
+        num: item.num,
+        name: item.name || "Unnamed channel",
+        category: liveCategoryNames.get(String(item.category_id)) || "Uncategorised",
+        categoryId: item.category_id,
+        logo: safeMediaImageUrl(item.stream_icon),
+        streamUrl: `/stream/live/${encodeURIComponent(item.stream_id)}.m3u8`,
+        directUrl: `/stream/live/${encodeURIComponent(item.stream_id)}.m3u8`,
+        quality: /4K/i.test(item.name || "") ? "4K" : (/FHD/i.test(item.name || "") ? "FHD" : "HD"),
+        epg: null
+      }));
+      s.unlockedChannelsCount = s.channels.length;
+    } catch (error) {
+      console.warn("[CATALOG] Live streams unavailable:", error);
     }
 
-  } catch (err) {
-    console.error("Catalog load error:", err);
+    try {
+      const [vodResult, seriesResult] = await Promise.allSettled([
+        fetchJson("/api/catalog/vod-categories"),
+        fetchJson("/api/catalog/series-categories")
+      ]);
+      if (vodResult.status === "fulfilled" && Array.isArray(vodResult.value)) {
+        s.vodCategories = vodResult.value;
+      } else if (vodResult.status === "rejected") {
+        console.warn("[CATALOG] Movie categories unavailable:", vodResult.reason);
+      }
+      if (seriesResult.status === "fulfilled" && Array.isArray(seriesResult.value)) {
+        s.seriesCategories = seriesResult.value;
+      } else if (seriesResult.status === "rejected") {
+        console.warn("[CATALOG] Series categories unavailable:", seriesResult.reason);
+      }
+    } catch (error) {
+      console.warn("[CATALOG] VOD/series categories unavailable:", error);
+    }
+
+    updateDOMBadges();
+    renderLiveChannels("All");
+    renderMovies();
+    renderSeries();
+    renderHomeView();
+
+    // Movie and series streams are fetched only when the user selects a category.
+    // This keeps login lightweight and avoids downloading large catalogues unnecessarily.
+  } catch (error) {
+    console.error("[CATALOG] Load failed:", error);
+    if (error.message === "Your session expired. Please enter your access code again.") {
+      const status = document.getElementById("codeStatusMsg");
+      if (status) status.textContent = error.message;
+    }
   } finally {
     s.isLoadingCatalog = false;
     updateDOMBadges();
     renderLiveBanner();
     renderLiveChannels(s.activeCategory || "All");
     renderHomeView();
-    renderMovies();
-    renderSeries();
+    renderMovies(s.activeMovieGenre || "All");
+    renderSeries(s.activeSeriesGenre || "All");
+    renderCricketSection();
+    renderBiggBoss();
+    renderMusicSection();
     renderAccessCodes();
   }
 };
@@ -2091,7 +2339,7 @@ window.activateAccessCode = async function(inputVal, statusElId) {
     }
 
     const data = await res.json();
-    console.log("Validation success:", data);
+    console.log("Access code validated successfully.");
 
     if (!data.success) {
       if (statusEl) {
@@ -2102,20 +2350,21 @@ window.activateAccessCode = async function(inputVal, statusElId) {
     }
 
     const s = window.GPTR_APP.state;
+    const { xtreamUsername, xtreamPassword, ...safeSession } = data;
     s.activeCode = code;
-    s.session = data;
+    s.session = safeSession;
     localStorage.setItem("gptrtv_active_code", code);
-    localStorage.setItem("gptrtv_session", JSON.stringify(data));
+    localStorage.setItem("gptrtv_session", JSON.stringify(safeSession));
 
     const newCodeEntry = {
       code: code,
-      name: data.name || "Gandreti Raghu",
-      provider: "STAR-NETWORK (livebox.pro)",
+      name: data.name || "Subscriber",
+      provider: data.provider || "Connected provider",
       activatedAt: new Date().toLocaleDateString(),
-      expiresAt: "Active VIP Subscription",
+      expiresAt: data.exp_date || data.expiry || "Not supplied by provider",
       status: "ACTIVE",
-      unlockedChannels: 14740,
-      server: data.xtreamServer || "http://livebox.pro"
+      unlockedChannels: null,
+      server: "Protected server connection"
     };
 
     s.accessCodes = [newCodeEntry, ...s.accessCodes.filter(c => c.code !== code)];
@@ -2123,7 +2372,7 @@ window.activateAccessCode = async function(inputVal, statusElId) {
 
     if (statusEl) {
       statusEl.style.color = "#10B981";
-      statusEl.textContent = `✓ Code verified! Welcome, ${data.name || code}. Unlocking 14,740+ channels...`;
+      statusEl.textContent = `✓ Code verified! Welcome, ${data.name || "subscriber"}. Loading your provider catalogue...`;
     }
 
     // Unlock full library
@@ -2154,13 +2403,22 @@ window.removeAccessCode = function(code) {
     s.session = null;
     localStorage.removeItem("gptrtv_active_code");
     localStorage.removeItem("gptrtv_session");
-    s.channels = [...(window.GPTR_DATA?.channels || [])];
-    s.movies = [...(window.GPTR_DATA?.movies || [])];
-    s.series = [...(window.GPTR_DATA?.series || [])];
+    s.channels = [];
+    s.movies = [];
+    s.series = [];
+    s.vodCategories = [];
+    s.seriesCategories = [];
+    s.loadedMovieCategories = new Set();
+    s.loadedSeriesCategories = new Set();
     renderLiveBanner();
     updateDOMBadges();
     renderLiveChannels("All");
     renderHomeView();
+    renderMovies("All");
+    renderSeries("All");
+    renderCricketSection();
+    renderBiggBoss();
+    renderMusicSection();
   }
   renderAccessCodes();
 };
@@ -2175,7 +2433,7 @@ function renderAccessCodes() {
       <div style="text-align: center; padding: 24px 10px; color: var(--text-muted); background: rgba(0,0,0,0.2); border-radius: var(--radius-md);">
         <div style="font-size: 1.5rem; margin-bottom: 6px;">🔒</div>
         <strong>No codes activated yet</strong>
-        <div style="font-size: 0.8rem; margin-top: 4px;">Enter a legitimate code like <strong>RAGHU4571</strong> to unlock server content.</div>
+        <div style="font-size: 0.8rem; margin-top: 4px;">Enter your subscription access code to connect to the provider catalogue.</div>
       </div>
     `;
     return;
@@ -2189,7 +2447,7 @@ function renderAccessCodes() {
           <span class="badge-active">${c.status}</span>
         </div>
         <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 4px;">
-          ${c.name ? `User: <strong>${c.name}</strong> • ` : ""}${c.provider} • <strong>${(c.unlockedChannels || 14740).toLocaleString()} Channels</strong>
+          ${c.name ? `User: <strong>${escapeHtml(c.name)}</strong> • ` : ""}${escapeHtml(c.provider || "Connected provider")} • <strong>${Number.isFinite(c.unlockedChannels) ? c.unlockedChannels.toLocaleString() + " Channels" : "Catalogue synced on connection"}</strong>
         </div>
       </div>
       <button class="btn-secondary" style="padding: 6px 12px; font-size: 0.78rem; border-color: rgba(239, 68, 68, 0.4); color: #EF4444;" onclick="window.removeAccessCode('${c.code}')">
