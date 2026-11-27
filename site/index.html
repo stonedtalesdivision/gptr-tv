@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="img/logo.png">
   <link rel="apple-touch-icon" href="img/logo.png">
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="styles.css?v=14748">
+  <link rel="stylesheet" href="styles.css?v=14749">
 </head>
 <body>
   <div class="app-container">
@@ -83,7 +83,8 @@
 
           <div class="search-container">
             <svg class="search-icon" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-            <input type="text" class="search-input" id="globalSearch" placeholder="Search channels, movies, songs...">
+            <input type="search" class="search-input" id="globalSearch" placeholder="Search channels, movies, series..." autocomplete="off" enterkeyhint="search">
+            <button type="button" class="search-clear-btn" id="clearGlobalSearch" aria-label="Clear search" style="display: none;">✕</button>
           </div>
 
 
@@ -112,6 +113,42 @@
         <button class="top-tab-item" data-tab="codes">🔑 Access Codes (<span id="codeStatusBadge" style="color:#10B981;">VIP Active</span>)</button>
         <button class="top-tab-item" data-tab="settings">⚙️ IPTV Settings</button>
       </nav>
+
+      <!-- ========================================== -->
+      <!-- VIEW: GLOBAL SEARCH RESULTS -->
+      <!-- ========================================== -->
+      <section class="content-view" id="view-search">
+        <div class="search-summary-bar">
+          <div>
+            <h2 class="section-title" id="searchResultsTitle"><span></span> Search Results</h2>
+            <div class="channel-count-info" id="searchResultsMeta">Type to search across Live TV, Movies &amp; TV Series</div>
+          </div>
+          <button type="button" class="btn-secondary" id="btnResetGlobalSearch" style="padding: 8px 16px; font-size: 0.84rem;">✕ Clear Search</button>
+        </div>
+
+        <div id="searchChannelsSection" class="search-subsection" style="display: none;">
+          <div class="section-header" style="margin-top: 12px;">
+            <h3 class="section-title" style="font-size: 1.05rem;"><span></span> Live TV Channels (<span id="searchChannelsCount">0</span>)</h3>
+          </div>
+          <div class="channel-grid" id="searchChannelGrid"></div>
+        </div>
+
+        <div id="searchMoviesSection" class="search-subsection" style="display: none;">
+          <div class="section-header" style="margin-top: 24px;">
+            <h3 class="section-title" style="font-size: 1.05rem;"><span></span> Movies (<span id="searchMoviesCount">0</span>)</h3>
+          </div>
+          <div class="media-grid" id="searchMovieGrid"></div>
+        </div>
+
+        <div id="searchSeriesSection" class="search-subsection" style="display: none;">
+          <div class="section-header" style="margin-top: 24px;">
+            <h3 class="section-title" style="font-size: 1.05rem;"><span></span> TV Series (<span id="searchSeriesCount">0</span>)</h3>
+          </div>
+          <div class="media-grid" id="searchSeriesGrid"></div>
+        </div>
+
+        <div id="searchEmptyState" class="empty-state" style="display: none; padding: 48px 20px; text-align: center;"></div>
+      </section>
 
       <!-- ========================================== -->
       <!-- VIEW: HOME (Dashboard) -->
@@ -737,11 +774,11 @@
   </div>
 
   <!-- Core Scripts with Cache Buster -->
-  <script src="mpegts.js?v=14748"></script>
+  <script src="mpegts.js?v=14749"></script>
   <script src="hls.min.js"></script>
-  <script src="unlocked_channels.js?v=14748"></script>
-  <script src="unlocked_vod.js?v=14748"></script>
-  <script src="channels_data.js?v=14748"></script>
-  <script src="app.js?v=14748"></script>
+  <script src="unlocked_channels.js?v=14749"></script>
+  <script src="unlocked_vod.js?v=14749"></script>
+  <script src="channels_data.js?v=14749"></script>
+  <script src="app.js?v=14749"></script>
 </body>
 </html>

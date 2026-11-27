@@ -391,6 +391,12 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
         elif base_path == '/api/catalog/series-info':
             series_id = get_param('series_id')
             self.handle_series_info(series_id)
+        # 6c. Unified search across VOD & Series
+        elif base_path == '/api/catalog/search':
+            q = get_param('q', '')
+            scope = get_param('scope', 'all')
+            limit = get_param('limit', '40')
+            self.handle_catalog_search(q, scope, limit)
         # 7. Sports channels
         elif base_path == '/api/iptv/sports/channels':
             code = self._authenticated_code()
@@ -631,6 +637,132 @@ class GPTRTVHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
         self.wfile.write(json.dumps(data).encode('utf-8'))
+
+    def handle_catalog_search(self, query='', scope='all', limit='40'):
+        q = (query or '').strip().lower()
+        try:
+            max_items = max(1, min(int(limit or 40), 100))
+        except (TypeError, ValueError):
+            max_items = 40
+
+        result = {'vod': [], 'series': []}
+        if len(q) < 2:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode('utf-8'))
+            return
+
+        server, user, pwd = self.get_xtream_creds()
+
+        if scope in ('all', 'vod'):
+            if CACHE['vod_categories'] is None:
+                p = os.path.join(SITE_DIR, 'unlocked_vod_categories.json')
+                if os.path.exists(p):
+                    try:
+                        with open(p, 'r', encoding='utf-8') as f:
+                            CACHE['vod_categories'] = json.load(f)
+                    except Exception:
+                        pass
+            vod_cat_map = {
+                str(c.get('category_id')): c.get('category_name', '')
+                for c in (CACHE['vod_categories'] or [])
+                if isinstance(c, dict)
+            }
+            if '__all__' not in CACHE['vod_streams_by_cat']:
+                try:
+                    url = xtream_api_url(server, user, pwd, action='get_vod_streams')
+                    data = fetch_json(url, timeout=20)
+                    if isinstance(data, list):
+                        CACHE['vod_streams_by_cat']['__all__'] = data
+                except Exception as e:
+                    print(f"[SEARCH] Full VOD fetch fallback to cached categories: {e}")
+
+            vod_source = CACHE['vod_streams_by_cat'].get('__all__')
+            if vod_source is None:
+                vod_source = [item for lst in CACHE['vod_streams_by_cat'].values() for item in lst]
+
+            seen_vod = set()
+            for item in vod_source:
+                if not isinstance(item, dict) or item.get('stream_id') is None:
+                    continue
+                sid = str(item.get('stream_id'))
+                if sid in seen_vod:
+                    continue
+                name = str(item.get('name') or '')
+                cat_name = vod_cat_map.get(str(item.get('category_id')), '')
+                if q in name.lower() or q in cat_name.lower():
+                    seen_vod.add(sid)
+                    result['vod'].append({
+                        'stream_id': item.get('stream_id'),
+                        'name': name,
+                        'category_id': item.get('category_id'),
+                        'category_name': cat_name or 'Movies',
+                        'stream_icon': item.get('stream_icon'),
+                        'container_extension': item.get('container_extension') or 'mp4',
+                        'rating': item.get('rating') or 'N/A',
+                        'duration': item.get('duration'),
+                        'duration_secs': item.get('duration_secs'),
+                        'plot': item.get('plot') or item.get('description') or ''
+                    })
+                    if len(result['vod']) >= max_items:
+                        break
+
+        if scope in ('all', 'series'):
+            if CACHE['series_categories'] is None:
+                p = os.path.join(SITE_DIR, 'unlocked_series_categories.json')
+                if os.path.exists(p):
+                    try:
+                        with open(p, 'r', encoding='utf-8') as f:
+                            CACHE['series_categories'] = json.load(f)
+                    except Exception:
+                        pass
+            ser_cat_map = {
+                str(c.get('category_id')): c.get('category_name', '')
+                for c in (CACHE['series_categories'] or [])
+                if isinstance(c, dict)
+            }
+            if '__all__' not in CACHE['series_by_cat']:
+                try:
+                    url = xtream_api_url(server, user, pwd, action='get_series')
+                    data = fetch_json(url, timeout=20)
+                    if isinstance(data, list):
+                        CACHE['series_by_cat']['__all__'] = data
+                except Exception as e:
+                    print(f"[SEARCH] Full Series fetch fallback to cached categories: {e}")
+
+            ser_source = CACHE['series_by_cat'].get('__all__')
+            if ser_source is None:
+                ser_source = [item for lst in CACHE['series_by_cat'].values() for item in lst]
+
+            seen_ser = set()
+            for item in ser_source:
+                if not isinstance(item, dict) or item.get('series_id') is None:
+                    continue
+                sid = str(item.get('series_id'))
+                if sid in seen_ser:
+                    continue
+                name = str(item.get('name') or '')
+                cat_name = ser_cat_map.get(str(item.get('category_id')), '')
+                if q in name.lower() or q in cat_name.lower():
+                    seen_ser.add(sid)
+                    result['series'].append({
+                        'series_id': item.get('series_id'),
+                        'name': name,
+                        'category_id': item.get('category_id'),
+                        'category_name': cat_name or 'Series',
+                        'cover': item.get('cover'),
+                        'rating': item.get('rating') or 'N/A',
+                        'plot': item.get('plot') or item.get('description') or '',
+                        'seasons_count': item.get('seasons_count') or item.get('seasonsCount')
+                    })
+                    if len(result['series']) >= max_items:
+                        break
+
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(result).encode('utf-8'))
 
     def handle_series_info(self, series_id):
         if not series_id:

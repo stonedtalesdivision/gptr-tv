@@ -144,13 +144,31 @@ window.switchTab = function(tabId) {
   if (typeof setMobileSidebarOpen === "function") setMobileSidebarOpen(false);
   window.scrollTo({ top: 0, behavior: "smooth" });
 
-  if (tabId === "live") renderLiveChannels();
-  if (tabId === "movies") renderMovies();
-  if (tabId === "series") renderSeries();
-  if (tabId === "sports") renderCricketSection();
-  if (tabId === "bigboss") renderBiggBoss();
-  if (tabId === "music") renderMusicSection();
-  if (tabId === "codes") renderAccessCodes();
+  const activeSearchQuery = (document.getElementById("globalSearch")?.value || "").trim();
+
+  if (tabId === "live") {
+    renderLiveChannels(s.activeCategory || "All", activeSearchQuery);
+  } else if (tabId === "movies") {
+    if (activeSearchQuery && typeof window.performGlobalSearch === "function") {
+      window.performGlobalSearch(activeSearchQuery);
+    } else {
+      renderMovies(s.activeMovieGenre || "All");
+    }
+  } else if (tabId === "series") {
+    if (activeSearchQuery && typeof window.performGlobalSearch === "function") {
+      window.performGlobalSearch(activeSearchQuery);
+    } else {
+      renderSeries(s.activeSeriesGenre || "All");
+    }
+  } else if (tabId === "sports") {
+    renderCricketSection(activeSearchQuery);
+  } else if (tabId === "bigboss") {
+    renderBiggBoss();
+  } else if (tabId === "music") {
+    renderMusicSection(activeSearchQuery);
+  } else if (tabId === "codes") {
+    renderAccessCodes();
+  }
 };
 
 window.showPlayerStatus = function(msg, isError = false, showActions = false) {
@@ -948,16 +966,24 @@ function renderLiveChannels(filterCategory = "All", searchQuery = "") {
   const filterInput = document.getElementById("categoryFilterInput");
   window.renderCategoryChipsList(categories, filterCategory, filterInput ? filterInput.value : "");
 
+  const trimmedQuery = (searchQuery || "").trim();
   let filtered = s.channels;
-  if (filterCategory === "Favorites") {
+  if (trimmedQuery) {
+    const q = trimmedQuery.toLowerCase();
+    filtered = filtered.filter(c =>
+      String(c.name || "").toLowerCase().includes(q) ||
+      String(c.category || "").toLowerCase().includes(q) ||
+      String(c.num || "").toLowerCase().includes(q)
+    );
+    if (filterCategory === "Favorites") {
+      filtered.sort((a, b) => Number(s.favorites.includes(b.id)) - Number(s.favorites.includes(a.id)));
+    } else if (filterCategory !== "All") {
+      filtered.sort((a, b) => Number(b.category === filterCategory) - Number(a.category === filterCategory));
+    }
+  } else if (filterCategory === "Favorites") {
     filtered = filtered.filter(c => s.favorites.includes(c.id));
   } else if (filterCategory !== "All") {
     filtered = filtered.filter(c => c.category === filterCategory);
-  }
-
-  if (searchQuery.trim()) {
-    const q = searchQuery.toLowerCase();
-    filtered = filtered.filter(c => c.name.toLowerCase().includes(q) || (c.category && c.category.toLowerCase().includes(q)));
   }
 
   const grid = document.getElementById("channelGrid");
@@ -1056,6 +1082,8 @@ window.selectCategoryDropdown = function(cat) {
   // Clear it so selecting a category shows that category's full channel list.
   const globalSearch = document.getElementById("globalSearch");
   if (globalSearch) globalSearch.value = "";
+  const clearBtn = document.getElementById("clearGlobalSearch");
+  if (clearBtn) clearBtn.style.display = "none";
 
   renderLiveChannels(cat, "");
 };
@@ -1336,17 +1364,27 @@ window.selectSeriesCategory = async function(cat) {
   renderSeries(cat);
 };
 
-function renderCricketSection() {
+function renderCricketSection(searchQuery = "") {
   const container = document.getElementById("cricketCardContainer");
   if (!container) return;
   const channels = window.GPTR_APP.state.channels || [];
-  const sportsChannels = channels.filter(channel =>
+  let sportsChannels = channels.filter(channel =>
     /sport|cricket|football|soccer|tennis|motorsport|racing|golf|basketball|rugby|hockey|fight|wrestling/i
       .test(`${channel.category || ""} ${channel.name || ""}`)
   );
 
+  const q = (searchQuery || "").trim().toLowerCase();
+  if (q) {
+    sportsChannels = sportsChannels.filter(channel =>
+      String(channel.name || "").toLowerCase().includes(q) ||
+      String(channel.category || "").toLowerCase().includes(q)
+    );
+  }
+
   if (sportsChannels.length === 0) {
-    container.innerHTML = '<p class="empty-state">No sports channels were found in your connected provider catalogue.</p>';
+    container.innerHTML = q
+      ? `<p class="empty-state">No sports channels match "${escapeHtml(searchQuery.trim())}".</p>`
+      : '<p class="empty-state">No sports channels were found in your connected provider catalogue.</p>';
     return;
   }
 
@@ -1429,13 +1467,20 @@ function renderBiggBoss() {
 }
 
 
-function renderMusicSection() {
+function renderMusicSection(searchQuery = "") {
   const list = document.getElementById("songList");
   if (!list) return;
   const channels = window.GPTR_APP.state.channels || [];
-  const musicChannels = channels.filter(channel =>
+  let musicChannels = channels.filter(channel =>
     /music|mtv|vh1|club|radio|beats/i.test(`${channel.category || ""} ${channel.name || ""}`)
   );
+  const q = (searchQuery || "").trim().toLowerCase();
+  if (q) {
+    musicChannels = musicChannels.filter(channel =>
+      String(channel.name || "").toLowerCase().includes(q) ||
+      String(channel.category || "").toLowerCase().includes(q)
+    );
+  }
 
   const lyrics = document.getElementById("lyricsScroll");
   if (lyrics) {
@@ -1545,42 +1590,74 @@ function renderLyrics() {
   });
 }
 
-function renderChannelDrawer() {
+function renderDrawerChannelItems(channels) {
   const s = window.GPTR_APP.state;
   const drawer = document.getElementById("drawerList");
-  const searchInput = document.getElementById("drawerSearchInput");
-  if (searchInput) searchInput.value = "";
   if (!drawer) return;
 
-  drawer.innerHTML = s.channels.slice(0, 150).map((ch, idx) => `
-    <div class="drawer-item ${idx === s.currentChannelIndex ? 'active' : ''}" onclick="window.GPTR_APP.state.currentChannelIndex=${idx}; window.openVideoPlayer({title:'${escapeQuotes(ch.name)}', epg:'${escapeQuotes(ch.category)}', logo:'${ch.logo}', streamUrl:'${ch.streamUrl}', channelId:'${ch.id}'})">
-      <img class="drawer-thumb" src="${ch.logo}" alt="${escapeQuotes(ch.name)}" onerror="this.src='img/logo.png'">
-      <div style="overflow: hidden;">
-        <div style="font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${ch.name}</div>
-        <div style="font-size: 0.75rem; color: var(--text-muted);">${ch.category}</div>
+  const list = (channels || []).slice(0, 150);
+  if (list.length === 0) {
+    drawer.innerHTML = '<div style="text-align:center; padding: 28px 12px; color: var(--text-muted); font-size: 0.88rem;">No matching channels found.</div>';
+    return;
+  }
+
+  drawer.innerHTML = list.map((ch, idx) => {
+    const isActive = s.currentVideoItem?.channelId ? ch.id === s.currentVideoItem.channelId : idx === s.currentChannelIndex;
+    return `
+      <div class="drawer-item ${isActive ? 'active' : ''}" data-drawer-idx="${idx}" tabindex="0" role="button">
+        <img class="drawer-thumb" src="${escapeHtml(safeMediaImageUrl(ch.logo))}" alt="${escapeHtml(ch.name)}" onerror="this.onerror=null;this.src='img/logo.png'">
+        <div style="overflow: hidden;">
+          <div style="font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(ch.name)}</div>
+          <div style="font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(ch.category || "Live TV")}</div>
+        </div>
       </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
+
+  drawer.querySelectorAll("[data-drawer-idx]").forEach(item => {
+    const openChannel = () => {
+      const ch = list[Number(item.dataset.drawerIdx)];
+      if (!ch) return;
+      const fullIndex = s.channels.findIndex(c => c.id === ch.id);
+      if (fullIndex >= 0) s.currentChannelIndex = fullIndex;
+      window.openVideoPlayer({
+        title: ch.name,
+        epg: ch.category || "Live Broadcast",
+        logo: safeMediaImageUrl(ch.logo),
+        streamUrl: ch.streamUrl,
+        directUrl: ch.directUrl || "",
+        channelId: ch.id,
+        stream_id: ch.stream_id || ""
+      });
+    };
+    item.addEventListener("click", openChannel);
+    item.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openChannel();
+      }
+    });
+  });
+}
+
+function renderChannelDrawer() {
+  const s = window.GPTR_APP.state;
+  const searchInput = document.getElementById("drawerSearchInput");
+  if (searchInput) searchInput.value = "";
+  renderDrawerChannelItems(s.channels);
 }
 
 window.filterDrawerChannels = function(query) {
   const s = window.GPTR_APP.state;
-  const drawer = document.getElementById("drawerList");
-  if (!drawer) return;
   const q = (query || "").trim().toLowerCase();
   const filtered = q
-    ? s.channels.filter(ch => ch.name.toLowerCase().includes(q) || (ch.category && ch.category.toLowerCase().includes(q)) || String(ch.num || '').includes(q))
+    ? s.channels.filter(ch =>
+        String(ch.name || "").toLowerCase().includes(q) ||
+        String(ch.category || "").toLowerCase().includes(q) ||
+        String(ch.num || "").toLowerCase().includes(q)
+      )
     : s.channels;
-
-  drawer.innerHTML = filtered.slice(0, 150).map((ch, idx) => `
-    <div class="drawer-item ${ch.id === s.currentVideoItem?.channelId ? 'active' : ''}" onclick="window.openVideoPlayer({title:'${escapeQuotes(ch.name)}', epg:'${escapeQuotes(ch.category)}', logo:'${ch.logo}', streamUrl:'${ch.streamUrl}', channelId:'${ch.id}'})">
-      <img class="drawer-thumb" src="${ch.logo}" alt="${escapeQuotes(ch.name)}" onerror="this.src='img/logo.png'">
-      <div style="overflow: hidden;">
-        <div style="font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${ch.name}</div>
-        <div style="font-size: 0.75rem; color: var(--text-muted);">${ch.category}</div>
-      </div>
-    </div>
-  `).join("");
+  renderDrawerChannelItems(filtered);
 };
 
 let osdTimeout = null;
@@ -2154,19 +2231,351 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Global Search
-  document.getElementById("globalSearch")?.addEventListener("input", (e) => {
-    const q = e.target.value.trim().toLowerCase();
-    if (s.currentTab === "live") renderLiveChannels(s.activeCategory, q);
-    else if (s.currentTab === "movies") {
-      let filtered = s.movies.filter(m =>
+  // Unified Global Search (Works across Home, Live TV, Movies, Series, Sports, Music & Provider VOD/Series)
+  let remoteSearchTimer = null;
+  let remoteSearchSeq = 0;
+
+  function formatVodSearchItem(item) {
+    const extension = /^[a-z0-9]{2,5}$/i.test(String(item.container_extension || "")) ? item.container_extension : "mp4";
+    const poster = safeMediaImageUrl(item.stream_icon);
+    return {
+      id: "vod_" + item.stream_id,
+      stream_id: item.stream_id,
+      title: item.name || "Untitled movie",
+      genre: item.category_name || "Movies",
+      categoryId: String(item.category_id || ""),
+      year: (String(item.name || "").match(/\((\d{4})\)/) || [])[1] || "",
+      rating: item.rating || "N/A",
+      poster,
+      backdrop: poster,
+      streamUrl: `/stream/movie/${encodeURIComponent(item.stream_id)}.${extension}`,
+      synopsis: item.plot || "",
+      description: item.plot || "",
+      quality: /4K/i.test(item.name || "") ? "4K" : (/FHD/i.test(item.name || "") ? "FHD" : ""),
+      duration: item.duration || (Number(item.duration_secs) > 0 ? formatTime(Number(item.duration_secs)) : "")
+    };
+  }
+
+  function formatSeriesSearchItem(item) {
+    const poster = safeMediaImageUrl(item.cover);
+    return {
+      id: "ser_" + item.series_id,
+      series_id: item.series_id,
+      title: item.name || "Untitled series",
+      genre: item.category_name || "Series",
+      categoryId: String(item.category_id || ""),
+      seasonsCount: item.seasons_count || null,
+      rating: item.rating || "N/A",
+      poster,
+      backdrop: poster,
+      synopsis: item.plot || "",
+      description: item.plot || ""
+    };
+  }
+
+  function mergeMediaItems(targetList, incoming) {
+    const existingIds = new Set(targetList.map(x => x.id));
+    incoming.forEach(item => {
+      if (!existingIds.has(item.id)) {
+        targetList.push(item);
+        existingIds.add(item.id);
+      }
+    });
+  }
+
+  function renderUnifiedSearchView(rawQuery, isLoadingRemote = false) {
+    const q = rawQuery.trim().toLowerCase();
+    document.querySelectorAll(".content-view").forEach(view => {
+      view.classList.toggle("active", view.id === "view-search");
+    });
+
+    const titleEl = document.getElementById("searchResultsTitle");
+    const metaEl = document.getElementById("searchResultsMeta");
+    const chSection = document.getElementById("searchChannelsSection");
+    const chGrid = document.getElementById("searchChannelGrid");
+    const chCount = document.getElementById("searchChannelsCount");
+    const movSection = document.getElementById("searchMoviesSection");
+    const movGrid = document.getElementById("searchMovieGrid");
+    const movCount = document.getElementById("searchMoviesCount");
+    const serSection = document.getElementById("searchSeriesSection");
+    const serGrid = document.getElementById("searchSeriesGrid");
+    const serCount = document.getElementById("searchSeriesCount");
+    const emptyEl = document.getElementById("searchEmptyState");
+
+    const chMatches = s.channels.filter(c =>
+      String(c.name || "").toLowerCase().includes(q) ||
+      String(c.category || "").toLowerCase().includes(q) ||
+      String(c.num || "").toLowerCase().includes(q)
+    );
+    const movMatches = s.movies.filter(m =>
+      String(m.title || "").toLowerCase().includes(q) ||
+      String(m.genre || "").toLowerCase().includes(q)
+    );
+    const serMatches = s.series.filter(ser =>
+      String(ser.title || "").toLowerCase().includes(q) ||
+      String(ser.genre || "").toLowerCase().includes(q)
+    );
+
+    if (titleEl) titleEl.innerHTML = `<span></span> Results for "${escapeHtml(rawQuery.trim())}"`;
+    if (metaEl) {
+      const total = chMatches.length + movMatches.length + serMatches.length;
+      metaEl.textContent = isLoadingRemote
+        ? `Found ${total.toLocaleString()} matches so far • Searching full movie & series catalogue...`
+        : `${chMatches.length.toLocaleString()} Channels • ${movMatches.length.toLocaleString()} Movies • ${serMatches.length.toLocaleString()} Series`;
+    }
+
+    if (chSection && chGrid && chCount) {
+      if (chMatches.length > 0) {
+        chSection.style.display = "block";
+        chCount.textContent = chMatches.length.toLocaleString();
+        const visibleChannels = chMatches.slice(0, 60);
+        chGrid.innerHTML = visibleChannels.map((ch, idx) => `
+          <div class="channel-card" data-search-ch-idx="${idx}" tabindex="0" role="button">
+            <div class="channel-card-top">
+              <div class="channel-logo-wrap">
+                <img class="channel-logo" src="${escapeHtml(safeMediaImageUrl(ch.logo))}" alt="${escapeHtml(ch.name)}" loading="lazy" onerror="this.onerror=null;this.src='img/logo.png'">
+              </div>
+              <div class="channel-badges">
+                <span class="badge badge-red">LIVE</span>
+              </div>
+            </div>
+            <div class="channel-info">
+              <h3 class="channel-name" title="${escapeHtml(ch.name)}">${escapeHtml(ch.name)}</h3>
+              <span class="channel-category">${escapeHtml(ch.category || "Live TV")} • ${escapeHtml(ch.quality || "HD")}</span>
+            </div>
+          </div>
+        `).join("");
+        chGrid.querySelectorAll("[data-search-ch-idx]").forEach(card => {
+          const openCh = () => {
+            const ch = visibleChannels[Number(card.dataset.searchChIdx)];
+            if (!ch) return;
+            const fullIdx = s.channels.findIndex(x => x.id === ch.id);
+            if (fullIdx >= 0) s.currentChannelIndex = fullIdx;
+            window.openVideoPlayer({
+              title: ch.name,
+              epg: ch.category || "Live Stream",
+              logo: safeMediaImageUrl(ch.logo),
+              streamUrl: ch.streamUrl,
+              directUrl: ch.directUrl || "",
+              channelId: ch.id,
+              stream_id: ch.stream_id || ""
+            });
+          };
+          card.addEventListener("click", openCh);
+          card.addEventListener("keydown", ev => {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              openCh();
+            }
+          });
+        });
+      } else {
+        chSection.style.display = "none";
+        chGrid.innerHTML = "";
+      }
+    }
+
+    if (movSection && movGrid && movCount) {
+      if (movMatches.length > 0) {
+        movSection.style.display = "block";
+        movCount.textContent = movMatches.length.toLocaleString();
+        renderMediaCards(movGrid, movMatches.slice(0, 48), "movie");
+      } else {
+        movSection.style.display = "none";
+        movGrid.innerHTML = "";
+      }
+    }
+
+    if (serSection && serGrid && serCount) {
+      if (serMatches.length > 0) {
+        serSection.style.display = "block";
+        serCount.textContent = serMatches.length.toLocaleString();
+        renderMediaCards(serGrid, serMatches.slice(0, 48), "series");
+      } else {
+        serSection.style.display = "none";
+        serGrid.innerHTML = "";
+      }
+    }
+
+    if (emptyEl) {
+      const hasAny = chMatches.length > 0 || movMatches.length > 0 || serMatches.length > 0;
+      if (!hasAny && !isLoadingRemote) {
+        emptyEl.style.display = "block";
+        emptyEl.innerHTML = `<h3>No results found for "${escapeHtml(rawQuery.trim())}"</h3><p style="margin-top:8px;">Try another channel, movie, or series name.</p>`;
+      } else {
+        emptyEl.style.display = "none";
+      }
+    }
+  }
+
+  function fetchRemoteCatalogSearch(rawQuery, scope = "all") {
+    const seq = ++remoteSearchSeq;
+    const q = rawQuery.trim();
+    if (q.length < 2) return;
+
+    fetch(`/api/catalog/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&limit=40`, { credentials: "same-origin" })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!data || seq !== remoteSearchSeq) return;
+        const currentInput = (document.getElementById("globalSearch")?.value || "").trim();
+        if (!currentInput || currentInput.toLowerCase() !== q.toLowerCase()) return;
+
+        if (Array.isArray(data.vod) && data.vod.length > 0) {
+          mergeMediaItems(s.movies, data.vod.map(formatVodSearchItem));
+        }
+        if (Array.isArray(data.series) && data.series.length > 0) {
+          mergeMediaItems(s.series, data.series.map(formatSeriesSearchItem));
+        }
+
+        if (s.currentTab === "movies") {
+          const ql = q.toLowerCase();
+          const filtered = s.movies.filter(m =>
+            String(m.title || "").toLowerCase().includes(ql) ||
+            String(m.genre || "").toLowerCase().includes(ql)
+          );
+          const grid = document.getElementById("movieGrid");
+          if (grid) {
+            if (filtered.length > 0) renderMediaCards(grid, filtered, "movie");
+            else grid.innerHTML = `<p class="empty-state">No movies match "${escapeHtml(q)}".</p>`;
+          }
+        } else if (s.currentTab === "series") {
+          const ql = q.toLowerCase();
+          const filtered = s.series.filter(ser =>
+            String(ser.title || "").toLowerCase().includes(ql) ||
+            String(ser.genre || "").toLowerCase().includes(ql)
+          );
+          const grid = document.getElementById("seriesGrid");
+          if (grid) {
+            if (filtered.length > 0) renderMediaCards(grid, filtered, "series");
+            else grid.innerHTML = `<p class="empty-state">No series match "${escapeHtml(q)}".</p>`;
+          }
+        } else if (!["live", "sports", "music"].includes(s.currentTab)) {
+          renderUnifiedSearchView(q, false);
+        }
+      })
+      .catch(err => console.warn("[SEARCH] Remote catalog search skipped:", err));
+  }
+
+  window.performGlobalSearch = function(rawQuery, immediate = false) {
+    const query = String(rawQuery || "");
+    const q = query.trim().toLowerCase();
+    const clearBtn = document.getElementById("clearGlobalSearch");
+    if (clearBtn) clearBtn.style.display = query.length > 0 ? "flex" : "none";
+
+    clearTimeout(remoteSearchTimer);
+
+    if (!q) {
+      remoteSearchSeq++;
+      document.querySelectorAll(".content-view").forEach(view => {
+        view.classList.toggle("active", view.id === `view-${s.currentTab}`);
+      });
+      if (s.currentTab === "live") {
+        s.liveCurrentPage = 1;
+        renderLiveChannels(s.activeCategory || "All", "");
+      } else if (s.currentTab === "movies") {
+        renderMovies(s.activeMovieGenre || "All");
+      } else if (s.currentTab === "series") {
+        renderSeries(s.activeSeriesGenre || "All");
+      } else if (s.currentTab === "sports") {
+        renderCricketSection("");
+      } else if (s.currentTab === "music") {
+        renderMusicSection("");
+      }
+      return;
+    }
+
+    if (s.currentTab === "live") {
+      s.liveCurrentPage = 1;
+      renderLiveChannels(s.activeCategory || "All", query);
+      return;
+    }
+
+    if (s.currentTab === "sports") {
+      renderCricketSection(query);
+      return;
+    }
+
+    if (s.currentTab === "music") {
+      renderMusicSection(query);
+      return;
+    }
+
+    if (s.currentTab === "movies") {
+      const filtered = s.movies.filter(m =>
         String(m.title || "").toLowerCase().includes(q) ||
         String(m.genre || "").toLowerCase().includes(q)
       );
       const grid = document.getElementById("movieGrid");
-      if (grid) renderMediaCards(grid, filtered, "movie");
+      if (grid) {
+        if (filtered.length > 0) renderMediaCards(grid, filtered, "movie");
+        else grid.innerHTML = q.length >= 2
+          ? '<p class="empty-state">Searching provider movie catalogue…</p>'
+          : `<p class="empty-state">No movies match "${escapeHtml(query.trim())}".</p>`;
+      }
+      if (q.length >= 2) {
+        if (immediate) fetchRemoteCatalogSearch(query, "vod");
+        else remoteSearchTimer = setTimeout(() => fetchRemoteCatalogSearch(query, "vod"), 260);
+      }
+      return;
+    }
+
+    if (s.currentTab === "series") {
+      const filtered = s.series.filter(ser =>
+        String(ser.title || "").toLowerCase().includes(q) ||
+        String(ser.genre || "").toLowerCase().includes(q)
+      );
+      const grid = document.getElementById("seriesGrid");
+      if (grid) {
+        if (filtered.length > 0) renderMediaCards(grid, filtered, "series");
+        else grid.innerHTML = q.length >= 2
+          ? '<p class="empty-state">Searching provider series catalogue…</p>'
+          : `<p class="empty-state">No series match "${escapeHtml(query.trim())}".</p>`;
+      }
+      if (q.length >= 2) {
+        if (immediate) fetchRemoteCatalogSearch(query, "series");
+        else remoteSearchTimer = setTimeout(() => fetchRemoteCatalogSearch(query, "series"), 260);
+      }
+      return;
+    }
+
+    // Home, Bigg Boss, Codes, Settings -> Unified Search View
+    renderUnifiedSearchView(query, q.length >= 2);
+    if (q.length >= 2) {
+      if (immediate) fetchRemoteCatalogSearch(query, "all");
+      else remoteSearchTimer = setTimeout(() => fetchRemoteCatalogSearch(query, "all"), 260);
+    }
+  };
+
+  const globalSearchInput = document.getElementById("globalSearch");
+  const clearGlobalSearchBtn = document.getElementById("clearGlobalSearch");
+  const resetGlobalSearchBtn = document.getElementById("btnResetGlobalSearch");
+
+  globalSearchInput?.addEventListener("input", (e) => {
+    window.performGlobalSearch(e.target.value, false);
+  });
+
+  globalSearchInput?.addEventListener("search", (e) => {
+    window.performGlobalSearch(e.target.value, true);
+  });
+
+  globalSearchInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      window.performGlobalSearch(globalSearchInput.value, true);
+      globalSearchInput.blur();
+    } else if (e.key === "Escape") {
+      globalSearchInput.value = "";
+      window.performGlobalSearch("", true);
+      globalSearchInput.blur();
     }
   });
+
+  const resetSearchAction = () => {
+    if (globalSearchInput) globalSearchInput.value = "";
+    window.performGlobalSearch("", true);
+  };
+  clearGlobalSearchBtn?.addEventListener("click", resetSearchAction);
+  resetGlobalSearchBtn?.addEventListener("click", resetSearchAction);
 
   // Initial Renders
   // Catalogue categories are loaded only after provider authentication.
