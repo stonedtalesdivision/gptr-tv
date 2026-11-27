@@ -155,11 +155,13 @@ window.switchTab = function(tabId) {
 
 window.showPlayerStatus = function(msg, isError = false, showActions = false) {
   const overlay = document.getElementById("playerStatusOverlay");
+  const container = document.getElementById("videoContainer");
   const text = document.getElementById("playerStatusMsg");
   const actions = document.getElementById("playerStatusActions");
   const spinner = overlay ? overlay.querySelector(".player-spinner") : null;
 
   if (!overlay || !text) return;
+  container?.classList.add("is-buffering");
   overlay.classList.remove("hidden");
   overlay.classList.add("active");
   text.textContent = msg;
@@ -175,6 +177,8 @@ window.showPlayerStatus = function(msg, isError = false, showActions = false) {
 
 window.hidePlayerStatus = function() {
   const overlay = document.getElementById("playerStatusOverlay");
+  const container = document.getElementById("videoContainer");
+  container?.classList.remove("is-buffering");
   if (overlay) {
     overlay.classList.add("hidden");
     overlay.classList.remove("active");
@@ -329,6 +333,13 @@ window.openVideoPlayer = function(item, engine = null) {
 
   const streamUrl = item.streamUrl || "";
   const isMovie = streamUrl.includes("/stream/movie/") || streamUrl.includes("/stream/series/") || streamUrl.endsWith(".mp4") || streamUrl.endsWith(".mkv");
+  const container = document.getElementById("videoContainer");
+  const timeDisp = document.getElementById("osdTimeDisplay");
+  const bar = document.getElementById("osdProgressBar");
+
+  container?.classList.toggle("is-live", !isMovie);
+  if (bar) bar.value = 0;
+  if (timeDisp) timeDisp.textContent = isMovie ? "00:00 / 00:00" : "";
 
   if (isMovie) {
     if (engineBtn) engineBtn.textContent = "🎬 VOD";
@@ -483,6 +494,9 @@ window.openVideoPlayer = function(item, engine = null) {
     // Safari/iOS supports HLS natively even when MediaSource-based HLS.js is unavailable.
     s.currentEngine = "native-hls";
     if (engineBtn) engineBtn.textContent = "🍎 Native HLS";
+    if (segTs) segTs.classList.remove("active");
+    if (segHls) segHls.classList.add("active");
+    window.updatePlayerDiagnostics();
     video.src = isExternalHls ? streamUrl : `/stream/live/${streamId}.m3u8`;
     video.play().catch(err => {
       console.warn("[NATIVE HLS] Autoplay blocked:", err);
@@ -595,6 +609,7 @@ window.closeVideoPlayer = function() {
     video.load();
   }
   window.hidePlayerStatus();
+  document.getElementById("videoContainer")?.classList.remove("is-buffering", "is-live");
   document.getElementById("videoPlayerModal")?.classList.remove("active");
   document.getElementById("channelDrawer")?.classList.remove("open");
 };
@@ -1585,7 +1600,7 @@ function showOSD() {
 }
 
 function formatTime(seconds) {
-  if (isNaN(seconds) || seconds < 0) return "00:00";
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
@@ -1606,10 +1621,8 @@ window.seekPlayer = function(seconds) {
   const video = document.getElementById("mainVideoPlayer");
   if (!video) return;
   const dur = video.duration;
-  if (!isNaN(dur) && dur > 0) {
+  if (Number.isFinite(dur) && dur > 0) {
     video.currentTime = Math.max(0, Math.min(dur, video.currentTime + seconds));
-  } else {
-    video.currentTime = Math.max(0, video.currentTime + seconds);
   }
   showOSD();
 };
@@ -1846,27 +1859,20 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Video Player OSD and Touch Gestures
   const video = document.getElementById("mainVideoPlayer");
-  const playBtn = document.getElementById("osdPlayBtn");
   const centerPlayIcon = document.getElementById("osdCenterPlayIcon");
-  const closeBtn = document.getElementById("osdCloseBtn");
   const backBtn = document.getElementById("osdBackBtn");
-  const toggleDrawerBtn = document.getElementById("toggleDrawerBtn");
   const topDrawerBtn = document.getElementById("osdTopDrawerBtn");
   const closeDrawerBtn = document.getElementById("closeDrawerBtn");
   const aspectBtn = document.getElementById("osdAspectBtn");
   const pipBtn = document.getElementById("osdPipBtn");
   const fsBtn = document.getElementById("osdFullscreenBtn");
 
-  playBtn?.addEventListener("click", window.togglePlayPause);
-
   video?.addEventListener("play", () => {
-    if (playBtn) playBtn.textContent = "⏸ Pause";
     if (centerPlayIcon) centerPlayIcon.innerHTML = '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
     window.updatePlayerDiagnostics();
   });
 
   video?.addEventListener("pause", () => {
-    if (playBtn) playBtn.textContent = "▶ Play";
     if (centerPlayIcon) centerPlayIcon.innerHTML = '<polygon points="5 3 19 12 5 21 5 3"/>';
     window.updatePlayerDiagnostics();
   });
@@ -1874,16 +1880,26 @@ document.addEventListener("DOMContentLoaded", () => {
   video?.addEventListener("timeupdate", () => {
     const bar = document.getElementById("osdProgressBar");
     const timeDisp = document.getElementById("osdTimeDisplay");
-    if (!isNaN(video.duration) && video.duration > 0) {
+    const container = document.getElementById("videoContainer");
+    const isVod = Number.isFinite(video.duration) && video.duration > 0;
+
+    container?.classList.toggle("is-live", !isVod);
+    if (isVod) {
       if (bar) bar.value = (video.currentTime / video.duration) * 100;
       if (timeDisp) timeDisp.textContent = `${formatTime(video.currentTime)} / ${formatTime(video.duration)}`;
     } else {
-      if (timeDisp) timeDisp.textContent = "LIVE";
+      if (timeDisp) {
+        timeDisp.textContent = Number.isFinite(video.currentTime) && video.currentTime > 0
+          ? formatTime(video.currentTime)
+          : "";
+      }
     }
   });
 
   document.getElementById("osdProgressBar")?.addEventListener("input", (e) => {
-    if (!isNaN(video.duration) && video.duration > 0) video.currentTime = (e.target.value / 100) * video.duration;
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      video.currentTime = (e.target.value / 100) * video.duration;
+    }
   });
 
   document.getElementById("osdVolumeSlider")?.addEventListener("input", (e) => {
@@ -1965,9 +1981,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   fsBtn?.addEventListener("click", togglePlayerFullscreen);
 
-  closeBtn?.addEventListener("click", window.closeVideoPlayer);
   backBtn?.addEventListener("click", window.closeVideoPlayer);
-  toggleDrawerBtn?.addEventListener("click", () => document.getElementById("channelDrawer")?.classList.toggle("open"));
   topDrawerBtn?.addEventListener("click", () => document.getElementById("channelDrawer")?.classList.toggle("open"));
   closeDrawerBtn?.addEventListener("click", () => document.getElementById("channelDrawer")?.classList.remove("open"));
 
@@ -1993,8 +2007,9 @@ document.addEventListener("DOMContentLoaded", () => {
         clearTimeout(singleTapTimer);
         singleTapTimer = null;
 
-        if (clickX < width * 0.42) {
-          // Left side: seek -10s
+        const isVod = Number.isFinite(video?.duration) && video.duration > 0;
+        if (isVod && clickX < width * 0.42) {
+          // Left side: seek -10s (VOD only)
           window.seekPlayer(-10);
           const ind = document.getElementById("touchSeekLeft");
           if (ind) {
@@ -2003,8 +2018,8 @@ document.addEventListener("DOMContentLoaded", () => {
             ind.classList.add("active");
             setTimeout(() => ind.classList.remove("active"), 500);
           }
-        } else if (clickX > width * 0.58) {
-          // Right side: seek +10s
+        } else if (isVod && clickX > width * 0.58) {
+          // Right side: seek +10s (VOD only)
           window.seekPlayer(10);
           const ind = document.getElementById("touchSeekRight");
           if (ind) {
@@ -2014,7 +2029,7 @@ document.addEventListener("DOMContentLoaded", () => {
             setTimeout(() => ind.classList.remove("active"), 500);
           }
         } else {
-          // Center: toggle play/pause
+          // Toggle play/pause
           window.togglePlayPause();
         }
       } else {

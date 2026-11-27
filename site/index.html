@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="img/logo.png">
   <link rel="apple-touch-icon" href="img/logo.png">
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="styles.css?v=14747">
+  <link rel="stylesheet" href="styles.css?v=14748">
 </head>
 <body>
   <div class="app-container">
@@ -499,7 +499,7 @@
         <!-- OSD Top Bar -->
         <div class="osd-top">
           <div class="osd-top-left">
-            <button class="osd-icon-btn osd-back-btn" id="osdBackBtn" onclick="window.closeVideoPlayer()" title="Back / Exit Player (Esc)">
+            <button class="osd-icon-btn osd-back-btn" id="osdBackBtn" title="Back / Exit Player (Esc)" aria-label="Close Player">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
             </button>
             <div class="osd-channel-meta">
@@ -511,28 +511,25 @@
             </div>
           </div>
           <div class="osd-top-right">
-            <button class="osd-icon-btn" id="osdTopDrawerBtn" onclick="document.getElementById('channelDrawer')?.classList.toggle('open')" title="Quick Channels">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>
+            <button class="osd-icon-btn" id="osdTopDrawerBtn" title="Quick Channels" aria-label="Channel List">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
             </button>
-            <button class="osd-icon-btn" id="osdSettingsBtn" onclick="window.openPlayerSettings()" title="Player Settings">
+            <button class="osd-icon-btn" id="osdSettingsBtn" onclick="window.openPlayerSettings()" title="Player Settings" aria-label="Player Settings">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
-            </button>
-            <button class="osd-close-btn" id="osdCloseBtn" onclick="window.closeVideoPlayer()" title="Close Player (Esc)">
-              ✕
             </button>
           </div>
         </div>
 
         <!-- OSD Center Controls (Large Touch Buttons) -->
         <div class="osd-center" id="osdCenterControls">
-          <button class="osd-center-btn" id="osdRewind10Btn" onclick="window.seekPlayer(-10)" title="Rewind 10s">
+          <button class="osd-center-btn osd-seek-btn" id="osdRewind10Btn" onclick="window.seekPlayer(-10)" title="Rewind 10s">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
             <span class="center-btn-label">10s</span>
           </button>
-          <button class="osd-center-btn osd-center-play" id="osdCenterPlayBtn" onclick="window.togglePlayPause()" title="Play / Pause">
+          <button class="osd-center-btn osd-center-play" id="osdCenterPlayBtn" onclick="window.togglePlayPause()" title="Play / Pause" aria-label="Play or Pause">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor" id="osdCenterPlayIcon"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           </button>
-          <button class="osd-center-btn" id="osdForward10Btn" onclick="window.seekPlayer(10)" title="Forward 10s">
+          <button class="osd-center-btn osd-seek-btn" id="osdForward10Btn" onclick="window.seekPlayer(10)" title="Forward 10s">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
             <span class="center-btn-label">10s</span>
           </button>
@@ -540,55 +537,45 @@
 
         <!-- OSD Bottom Bar -->
         <div class="osd-bottom">
-          <div class="osd-progress-wrap">
+          <div class="osd-progress-wrap" id="osdProgressWrap">
+            <div class="live-pill" id="osdLivePill">
+              <span class="live-dot"></span> LIVE
+            </div>
             <span class="time-stamp" id="osdTimeDisplay">LIVE</span>
-            <div class="slider-touch-area">
+            <div class="slider-touch-area" id="osdSliderTouchArea">
               <input type="range" class="osd-slider" id="osdProgressBar" min="0" max="100" value="0">
             </div>
           </div>
 
           <div class="osd-controls-row">
-            <!-- Left Controls: Channel Nav & Playback -->
+            <!-- Left Controls: Channel Nav & Desktop Volume -->
             <div class="osd-btn-group osd-left-controls">
-              <button class="osd-icon-btn" id="osdPrevChannelBtn" onclick="window.playPrevChannel()" title="Previous Channel (Up Arrow)">
+              <button class="osd-icon-btn" id="osdPrevChannelBtn" onclick="window.playPrevChannel()" title="Previous Channel (Up Arrow)" aria-label="Previous Channel">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
               </button>
-              <button class="osd-btn osd-play-btn" id="osdPlayBtn" onclick="window.togglePlayPause()">
-                ▶ Play
-              </button>
-              <button class="osd-icon-btn" id="osdNextChannelBtn" onclick="window.playNextChannel()" title="Next Channel (Down Arrow)">
+              <button class="osd-icon-btn" id="osdNextChannelBtn" onclick="window.playNextChannel()" title="Next Channel (Down Arrow)" aria-label="Next Channel">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
               </button>
-              <div class="live-pill" id="osdLivePill">
-                <span class="live-dot"></span> LIVE
+              <button class="osd-icon-btn" id="osdVolumeToggleBtn" onclick="window.toggleMute()" title="Mute / Unmute (M)" aria-label="Mute or Unmute">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" id="osdVolumeIcon"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+              </button>
+              <div class="osd-volume-group">
+                <input type="range" id="osdVolumeSlider" min="0" max="1" step="0.05" value="1" class="volume-slider" aria-label="Volume">
               </div>
             </div>
 
-            <!-- Right Controls: Audio, Aspect, Settings, Screen -->
+            <!-- Right Controls: Engine, Aspect, Screen -->
             <div class="osd-btn-group osd-right-controls">
-              <div class="osd-volume-group">
-                <button class="osd-icon-btn" id="osdVolumeToggleBtn" onclick="window.toggleMute()" title="Mute / Unmute (M)">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" id="osdVolumeIcon"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
-                </button>
-                <input type="range" id="osdVolumeSlider" min="0" max="1" step="0.05" value="1" class="volume-slider">
-              </div>
-
               <button class="osd-btn osd-btn-compact" id="osdEngineBtn" onclick="window.togglePlayerEngine()" title="Switch Streaming Engine (MPEG-TS / HLS)">
                 ⚡ TS
               </button>
               <button class="osd-btn osd-btn-compact" id="osdAspectBtn" title="Change Aspect Ratio">
                 FIT
               </button>
-              <button class="osd-icon-btn osd-btn-compact" id="toggleDrawerBtn" title="Channels Drawer">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
-              </button>
-              <button class="osd-icon-btn osd-btn-compact" id="osdBottomSettingsBtn" onclick="window.openPlayerSettings()" title="Settings">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
-              </button>
-              <button class="osd-icon-btn osd-btn-compact" id="osdPipBtn" title="Picture in Picture">
+              <button class="osd-icon-btn osd-btn-compact" id="osdPipBtn" title="Picture in Picture" aria-label="Picture in Picture">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M19 7h-8v6h8V7zm2-4H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z"/></svg>
               </button>
-              <button class="osd-icon-btn osd-btn-compact" id="osdFullscreenBtn" title="Fullscreen (F)">
+              <button class="osd-icon-btn osd-btn-compact" id="osdFullscreenBtn" title="Fullscreen (F)" aria-label="Fullscreen">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
               </button>
             </div>
@@ -750,11 +737,11 @@
   </div>
 
   <!-- Core Scripts with Cache Buster -->
-  <script src="mpegts.js?v=14747"></script>
+  <script src="mpegts.js?v=14748"></script>
   <script src="hls.min.js"></script>
-  <script src="unlocked_channels.js?v=14747"></script>
-  <script src="unlocked_vod.js?v=14747"></script>
-  <script src="channels_data.js?v=14747"></script>
-  <script src="app.js?v=14747"></script>
+  <script src="unlocked_channels.js?v=14748"></script>
+  <script src="unlocked_vod.js?v=14748"></script>
+  <script src="channels_data.js?v=14748"></script>
+  <script src="app.js?v=14748"></script>
 </body>
 </html>
